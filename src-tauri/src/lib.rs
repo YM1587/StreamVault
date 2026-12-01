@@ -1,4 +1,6 @@
 use std::{collections::HashMap, path::PathBuf, process::Stdio, sync::Arc};
+#[cfg(debug_assertions)]
+use streamvault_core::validate_fixture_url;
 use streamvault_core::{safe_filename, validate_url, JobState, MediaFormat, MediaInfo};
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -96,7 +98,20 @@ async fn engine_status(state: State<'_, Arc<AppState>>) -> HashMap<String, Strin
 
 #[tauri::command]
 async fn analyze_media(url: String, state: State<'_, Arc<AppState>>) -> Result<MediaInfo, String> {
-    let parsed = validate_url(&url).map_err(|e| e.to_string())?;
+    let parsed = match validate_url(&url) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            #[cfg(debug_assertions)]
+            if matches!(std::env::var("STREAMVAULT_ALLOW_LOCAL_FIXTURE"), Ok(value) if value == "1")
+            {
+                validate_fixture_url(&url).map_err(|e| e.to_string())?
+            } else {
+                return Err(error.to_string());
+            }
+            #[cfg(not(debug_assertions))]
+            return Err(error.to_string());
+        }
+    };
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
     let mut child = Command::new(tool("yt-dlp"))
         .args([
