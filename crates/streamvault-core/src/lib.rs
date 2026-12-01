@@ -66,7 +66,7 @@ pub fn validate_url(input: &str) -> Result<Url, CoreError> {
 }
 
 /// Allows only a literal loopback HTTP address for controlled development fixtures.
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, test))]
 pub fn validate_fixture_url(input: &str) -> Result<Url, CoreError> {
     if input.len() > 2048 {
         return Err(CoreError::InvalidUrl);
