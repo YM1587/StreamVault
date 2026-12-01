@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::net::IpAddr;
 use thiserror::Error;
 use url::Url;
 use uuid::Uuid;
@@ -11,6 +12,8 @@ pub enum CoreError {
     Credentials,
     #[error("The selected quality is no longer available")]
     FormatChanged,
+    #[error("Local and private network addresses are not supported as media sources")]
+    PrivateHost,
 }
 
 pub fn validate_url(input: &str) -> Result<Url, CoreError> {
@@ -23,6 +26,41 @@ pub fn validate_url(input: &str) -> Result<Url, CoreError> {
     }
     if !url.username().is_empty() || url.password().is_some() {
         return Err(CoreError::Credentials);
+    }
+    let host = url.host_str().ok_or(CoreError::InvalidUrl)?;
+    let hostname = host.trim_matches(['[', ']']).to_ascii_lowercase();
+    if hostname == "localhost"
+        || hostname.ends_with(".localhost")
+        || hostname.ends_with(".local")
+        || hostname.ends_with(".internal")
+    {
+        return Err(CoreError::PrivateHost);
+    }
+    if let Ok(ip) = hostname.parse::<IpAddr>() {
+        let blocked = match ip {
+            IpAddr::V4(v) => {
+                v.is_private()
+                    || v.is_loopback()
+                    || v.is_link_local()
+                    || v.is_unspecified()
+                    || v.is_multicast()
+                    || v.is_broadcast()
+                    || v.octets()[0] == 0
+                    || v.octets()[0] == 100 && (64..=127).contains(&v.octets()[1])
+            }
+            IpAddr::V6(v) => {
+                v.is_loopback()
+                    || v.is_unspecified()
+                    || v.is_unique_local()
+                    || v.is_unicast_link_local()
+                    || v.is_multicast()
+                    || v.to_ipv4_mapped()
+                        .is_some_and(|mapped| mapped.is_private() || mapped.is_loopback())
+            }
+        };
+        if blocked {
+            return Err(CoreError::PrivateHost);
+        }
     }
     Ok(url)
 }
@@ -114,6 +152,11 @@ mod tests {
     fn rejects_unsafe_urls() {
         assert!(validate_url("file:///etc/passwd").is_err());
         assert!(validate_url("https://u:p@example.com/a").is_err());
+        assert!(validate_url("http://127.0.0.1/video.mp4").is_err());
+        assert!(validate_url("http://192.168.1.10/video.mp4").is_err());
+        assert!(validate_url("http://[::1]/video.mp4").is_err());
+        assert!(validate_url("https://media.local/video.mp4").is_err());
+        assert!(validate_url("https://example.com/video.mp4").is_ok());
     }
     #[test]
     fn caps_native_quality() {
