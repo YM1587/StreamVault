@@ -1,0 +1,20 @@
+name: Release gate
+on:
+  push:
+    tags: ['v*.*.*']
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate version and prerequisites
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          test "$(node -p 'require("./package.json").version')" = "$version"
+          test "$(node -p 'require("./src-tauri/tauri.conf.json").version')" = "$version"
+          test -f Cargo.lock
+          test -f package-lock.json
+          echo 'Release publication remains disabled until every mandatory platform passes native runtime acceptance.'
