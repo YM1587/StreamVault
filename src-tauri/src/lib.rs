@@ -767,6 +767,27 @@ async fn cancel_job(
     Ok(())
 }
 
+#[tauri::command]
+async fn remove_history(
+    id: String,
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    Uuid::parse_str(&id).map_err(|_| "Invalid job ID")?;
+    let deleted = sqlx::query(
+        "DELETE FROM jobs WHERE id=? AND state IN ('completed','failed','canceled','interrupted')",
+    )
+    .bind(&id)
+    .execute(&state.db)
+    .await
+    .map_err(|e| e.to_string())?;
+    if deleted.rows_affected() != 1 {
+        return Err("Only finished or interrupted jobs can be removed from history".into());
+    }
+    let _ = app.emit("job-state-changed", id);
+    Ok(())
+}
+
 pub fn run() {
     tracing_subscriber::fmt::init();
     tauri::Builder::default()
@@ -803,5 +824,5 @@ pub fn run() {
             }
         });
         Ok(())
-    }).invoke_handler(tauri::generate_handler![engine_status, analyze_media, list_jobs, get_settings, update_theme, pick_destination, open_file, reveal_file, enqueue_download, cancel_job, retry_job]).run(tauri::generate_context!()).expect("Tauri startup failed");
+    }).invoke_handler(tauri::generate_handler![engine_status, analyze_media, list_jobs, get_settings, update_theme, pick_destination, open_file, reveal_file, enqueue_download, cancel_job, retry_job, remove_history]).run(tauri::generate_context!()).expect("Tauri startup failed");
 }
