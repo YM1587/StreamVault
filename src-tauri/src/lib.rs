@@ -597,19 +597,40 @@ async fn run_download(
         return;
     };
     let source = entry.path();
-    let probe = Command::new(tool("ffprobe"))
-        .args([
-            "-v",
-            "error",
-            "-show_entries",
-            "stream=codec_type,width,height",
-            "-of",
-            "json",
-        ])
-        .arg(&source)
-        .output()
+    let file = tokio::fs::symlink_metadata(&source).await;
+    if !matches!(file, Ok(ref metadata) if metadata.is_file() && !metadata.file_type().is_symlink() && metadata.len() > 0)
+    {
+        set_state(
+            id,
+            JobState::Failed,
+            &app,
+            &state,
+            None,
+            Some("Output is missing or unsafe".into()),
+        )
         .await;
+        return;
+    }
+    let probe = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        Command::new(tool("ffprobe"))
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=codec_type,width,height",
+                "-of",
+                "json",
+            ])
+            .arg(&source)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await;
     let verified = probe.is_ok_and(|output| {
+        let Ok(output) = output else {
+            return false;
+        };
         if !output.status.success() {
             return false;
         }
