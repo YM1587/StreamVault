@@ -1,0 +1,63 @@
+"""SQLite schema compatibility checks that require no third-party services."""
+
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+MIGRATIONS = sorted((ROOT / "migrations").glob("*.sql"))
+
+
+class MigrationTests(unittest.TestCase):
+    def test_settings_and_jobs_survive_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "streamvault.db"
+            with sqlite3.connect(database) as connection:
+                for migration in MIGRATIONS:
+                    connection.executescript(migration.read_text(encoding="utf-8"))
+                connection.execute(
+                    "INSERT INTO preferences VALUES(1, ?, 2, 'dark')", (directory,)
+                )
+                connection.execute(
+                    """INSERT INTO jobs
+                    (id,title,url,format_id,state,created_at,destination,format_json)
+                    VALUES(?,?,?,?,?,?,?,?)""",
+                    (
+                        "job-one",
+                        "Synthetic fixture",
+                        "https://example.com/fixture",
+                        "video",
+                        "downloading",
+                        "2026-12-01T00:00:00Z",
+                        directory,
+                        '{"id":"video"}',
+                    ),
+                )
+            with sqlite3.connect(database) as connection:
+                connection.execute(
+                    "UPDATE jobs SET state='interrupted' WHERE state IN "
+                    "('downloading','processing','verifying')"
+                )
+                self.assertEqual(
+                    connection.execute("SELECT state,attempt FROM jobs").fetchone(),
+                    ("interrupted", 1),
+                )
+                self.assertEqual(
+                    connection.execute(
+                        "SELECT destination,concurrency,theme FROM preferences"
+                    ).fetchone(),
+                    (directory, 2, "dark"),
+                )
+                connection.execute(
+                    "UPDATE jobs SET state='queued',attempt=attempt+1 "
+                    "WHERE id='job-one' AND state='interrupted'"
+                )
+                self.assertEqual(
+                    connection.execute("SELECT state,attempt FROM jobs").fetchone(),
+                    ("queued", 2),
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()
