@@ -1,0 +1,456 @@
+use std::{collections::HashMap, path::PathBuf, process::Stdio, sync::Arc};
+use streamvault_core::{validate_url, JobState, MediaFormat, MediaInfo};
+use tauri::{Emitter, Manager, State};
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    process::Command,
+    sync::{Mutex, Semaphore},
+};
+use uuid::Uuid;
+
+struct AppState {
+    db: sqlx::SqlitePool,
+    analyses: Mutex<HashMap<Uuid, (String, MediaInfo)>>,
+    processes: Mutex<HashMap<Uuid, tokio::sync::oneshot::Sender<()>>>,
+    destination: PathBuf,
+    slots: Semaphore,
+}
+
+#[derive(serde::Serialize, sqlx::FromRow)]
+struct Job {
+    id: String,
+    title: String,
+    state: String,
+    path: Option<String>,
+    error: Option<String>,
+    created_at: String,
+}
+
+fn tool(name: &str) -> PathBuf {
+    // Development fallback is intentional. Release builds must package verified sidecars.
+    if cfg!(debug_assertions) {
+        return name.into();
+    }
+    let exe = std::env::current_exe().unwrap_or_default();
+    let suffix = if cfg!(windows) { ".exe" } else { "" };
+    exe.parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join(format!("{name}{}{suffix}", std::env::consts::ARCH))
+}
+
+#[tauri::command]
+async fn engine_status() -> HashMap<String, String> {
+    let mut result = HashMap::new();
+    for name in ["yt-dlp", "ffmpeg", "ffprobe"] {
+        let value = match Command::new(tool(name)).arg("--version").output().await {
+            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .next()
+                .unwrap_or("unknown")
+                .to_string(),
+            _ => "Unavailable".into(),
+        };
+        result.insert(name.into(), value);
+    }
+    result.insert("version".into(), env!("CARGO_PKG_VERSION").into());
+    result.insert("os".into(), std::env::consts::OS.into());
+    result.insert("architecture".into(), std::env::consts::ARCH.into());
+    result
+}
+
+#[tauri::command]
+async fn analyze_media(url: String, state: State<'_, Arc<AppState>>) -> Result<MediaInfo, String> {
+    let parsed = validate_url(&url).map_err(|e| e.to_string())?;
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        Command::new(tool("yt-dlp"))
+            .args([
+                "--ignore-config",
+                "--no-playlist",
+                "--dump-single-json",
+                "--skip-download",
+                "--no-warnings",
+                parsed.as_str(),
+            ])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .map_err(|_| "Analysis timed out".to_string())?
+    .map_err(|_| "yt-dlp is unavailable".to_string())?;
+    if !output.status.success() {
+        return Err("Media analysis failed. The source may be unsupported or restricted.".into());
+    }
+    if output.stdout.len() > 8_000_000 {
+        return Err("Media metadata exceeds the allowed size".into());
+    }
+    let v: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(|_| "Invalid media metadata".to_string())?;
+    let formats = v["formats"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|f| {
+                    let id = f["format_id"].as_str()?.to_string();
+                    Some(MediaFormat {
+                        id,
+                        width: f["width"].as_u64().map(|x| x as u32),
+                        height: f["height"].as_u64().map(|x| x as u32),
+                        fps: f["fps"].as_f64(),
+                        video_codec: f["vcodec"].as_str().map(str::to_owned),
+                        audio_codec: f["acodec"].as_str().map(str::to_owned),
+                        container: f["ext"].as_str().map(str::to_owned),
+                        estimated_bytes: f["filesize"]
+                            .as_u64()
+                            .or_else(|| f["filesize_approx"].as_u64()),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let info = MediaInfo {
+        analysis_id: Uuid::new_v4(),
+        title: v["title"].as_str().unwrap_or("Untitled media").to_string(),
+        source: parsed.host_str().unwrap_or("").to_string(),
+        duration_seconds: v["duration"].as_f64(),
+        formats,
+    };
+    state
+        .analyses
+        .lock()
+        .await
+        .insert(info.analysis_id, (url, info.clone()));
+    Ok(info)
+}
+
+#[tauri::command]
+async fn list_jobs(state: State<'_, Arc<AppState>>) -> Result<Vec<Job>, String> {
+    sqlx::query_as::<_, Job>(
+        "SELECT id,title,state,path,error,created_at FROM jobs ORDER BY created_at DESC LIMIT 500",
+    )
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn enqueue_download(
+    analysis_id: Uuid,
+    format_id: String,
+    authorized: bool,
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Job, String> {
+    if !authorized {
+        return Err("Confirm that you are authorized to save this media".into());
+    }
+    let (url, info) = state
+        .analyses
+        .lock()
+        .await
+        .get(&analysis_id)
+        .cloned()
+        .ok_or("Analysis expired; analyze the URL again")?;
+    if !info.formats.iter().any(|f| f.id == format_id) {
+        return Err("Selected format is unavailable".into());
+    }
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO jobs(id,title,url,format_id,state,created_at) VALUES(?,?,?,?,?,datetime('now'))")
+      .bind(id.to_string()).bind(&info.title).bind(&url).bind(&format_id).bind("queued").execute(&state.db).await.map_err(|e| e.to_string())?;
+    let job = sqlx::query_as::<_, Job>(
+        "SELECT id,title,state,path,error,created_at FROM jobs WHERE id=?",
+    )
+    .bind(id.to_string())
+    .fetch_one(&state.db)
+    .await
+    .map_err(|e| e.to_string())?;
+    let state = state.inner().clone();
+    tokio::spawn(async move {
+        run_download(id, url, format_id, app, state).await;
+    });
+    Ok(job)
+}
+
+async fn set_state(
+    id: Uuid,
+    next: JobState,
+    app: &tauri::AppHandle,
+    state: &AppState,
+    path: Option<String>,
+    error: Option<String>,
+) {
+    let name = format!("{next:?}").to_lowercase();
+    let _ = sqlx::query("UPDATE jobs SET state=?,path=COALESCE(?,path),error=? WHERE id=?")
+        .bind(&name)
+        .bind(path)
+        .bind(error)
+        .bind(id.to_string())
+        .execute(&state.db)
+        .await;
+    let _ = app.emit("job-state-changed", id.to_string());
+}
+
+async fn run_download(
+    id: Uuid,
+    url: String,
+    format_id: String,
+    app: tauri::AppHandle,
+    state: Arc<AppState>,
+) {
+    let _permit = match state.slots.acquire().await {
+        Ok(v) => v,
+        Err(_) => return,
+    };
+    let queued = sqlx::query_scalar::<_, String>("SELECT state FROM jobs WHERE id=?")
+        .bind(id.to_string())
+        .fetch_optional(&state.db)
+        .await;
+    if !matches!(queued, Ok(Some(ref v)) if v == "queued") {
+        return;
+    }
+    set_state(id, JobState::Downloading, &app, &state, None, None).await;
+    let staging = state
+        .destination
+        .join(".streamvault-staging")
+        .join(id.to_string());
+    if let Err(e) = tokio::fs::create_dir_all(&staging).await {
+        set_state(
+            id,
+            JobState::Failed,
+            &app,
+            &state,
+            None,
+            Some(format!("Cannot create destination: {e}")),
+        )
+        .await;
+        return;
+    }
+    let output = staging.join("%(title).120B.%(ext)s");
+    let child = Command::new(tool("yt-dlp"))
+        .args([
+            "--ignore-config",
+            "--no-playlist",
+            "--no-overwrites",
+            "--newline",
+            "--progress-template",
+            "download:%(progress.downloaded_bytes)s/%(progress.total_bytes)s",
+            "-f",
+            &format_id,
+            "--ffmpeg-location",
+        ])
+        .arg(tool("ffmpeg"))
+        .arg("-o")
+        .arg(&output)
+        .arg(&url)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(_) => {
+            set_state(
+                id,
+                JobState::Failed,
+                &app,
+                &state,
+                None,
+                Some("yt-dlp is unavailable".into()),
+            )
+            .await;
+            return;
+        }
+    };
+    let stdout = child.stdout.take();
+    if let Some(stdout) = stdout {
+        let app_progress = app.clone();
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stdout).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if let Some(data) = line.strip_prefix("download:") {
+                    let mut parts = data.split('/');
+                    let done = parts.next().and_then(|v| v.parse::<u64>().ok());
+                    let total = parts.next().and_then(|v| v.parse::<u64>().ok());
+                    if let Some(done) = done {
+                        let _ = app_progress.emit(
+                            "job-progress",
+                            serde_json::json!({"id":id,"done":done,"total":total}),
+                        );
+                    }
+                }
+            }
+        });
+    }
+    let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+    state.processes.lock().await.insert(id, cancel_tx);
+    let status = tokio::select! {
+        result = child.wait() => result,
+        _ = cancel_rx => {
+            let _ = child.kill().await;
+            state.processes.lock().await.remove(&id);
+            set_state(id, JobState::Canceled, &app, &state, None, None).await;
+            return;
+        }
+    };
+    state.processes.lock().await.remove(&id);
+    let current = sqlx::query_scalar::<_, String>("SELECT state FROM jobs WHERE id=?")
+        .bind(id.to_string())
+        .fetch_optional(&state.db)
+        .await;
+    if matches!(current, Ok(Some(ref v)) if v == "canceled") {
+        return;
+    }
+    if !status.is_ok_and(|s| s.success()) {
+        set_state(
+            id,
+            JobState::Failed,
+            &app,
+            &state,
+            None,
+            Some("Download process failed".into()),
+        )
+        .await;
+        return;
+    }
+    set_state(id, JobState::Verifying, &app, &state, None, None).await;
+    let mut entries = match tokio::fs::read_dir(&staging).await {
+        Ok(v) => v,
+        Err(_) => {
+            set_state(
+                id,
+                JobState::Failed,
+                &app,
+                &state,
+                None,
+                Some("Output is missing".into()),
+            )
+            .await;
+            return;
+        }
+    };
+    let Some(Ok(entry)) = entries
+        .next_entry()
+        .await
+        .ok()
+        .flatten()
+        .map(Ok::<_, std::io::Error>)
+    else {
+        set_state(
+            id,
+            JobState::Failed,
+            &app,
+            &state,
+            None,
+            Some("Output is missing".into()),
+        )
+        .await;
+        return;
+    };
+    let source = entry.path();
+    let probe = Command::new(tool("ffprobe"))
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type",
+            "-of",
+            "json",
+        ])
+        .arg(&source)
+        .output()
+        .await;
+    if !probe.is_ok_and(|v| {
+        v.status.success() && String::from_utf8_lossy(&v.stdout).contains("codec_type")
+    }) {
+        set_state(
+            id,
+            JobState::Failed,
+            &app,
+            &state,
+            None,
+            Some("Output verification failed".into()),
+        )
+        .await;
+        return;
+    }
+    let name = source.file_name().unwrap_or_default();
+    let final_path = state.destination.join(name);
+    if final_path.exists() {
+        set_state(
+            id,
+            JobState::Failed,
+            &app,
+            &state,
+            None,
+            Some("Destination file already exists".into()),
+        )
+        .await;
+        return;
+    }
+    match tokio::fs::hard_link(&source, &final_path).await {
+        Ok(()) => {
+            let _ = tokio::fs::remove_file(&source).await;
+            let _ = tokio::fs::remove_dir(&staging).await;
+            set_state(
+                id,
+                JobState::Completed,
+                &app,
+                &state,
+                Some(final_path.to_string_lossy().into_owned()),
+                None,
+            )
+            .await
+        }
+        Err(e) => {
+            set_state(
+                id,
+                JobState::Failed,
+                &app,
+                &state,
+                None,
+                Some(format!("Cannot save output: {e}")),
+            )
+            .await
+        }
+    }
+}
+
+#[tauri::command]
+async fn cancel_job(
+    id: String,
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let uid = Uuid::parse_str(&id).map_err(|_| "Invalid job ID")?;
+    if let Some(cancel) = state.processes.lock().await.remove(&uid) {
+        let _ = cancel.send(());
+    } else {
+        sqlx::query("UPDATE jobs SET state='canceled' WHERE id=? AND state='queued'")
+            .bind(&id)
+            .execute(&state.db)
+            .await
+            .map_err(|e| e.to_string())?;
+        let _ = app.emit("job-state-changed", id);
+    }
+    Ok(())
+}
+
+pub fn run() {
+    tracing_subscriber::fmt::init();
+    tauri::Builder::default().setup(|app| {
+        let data = app.path().app_data_dir()?;
+        std::fs::create_dir_all(&data)?;
+        let dest = dirs::download_dir().unwrap_or_else(|| data.clone()).join("StreamVault");
+        std::fs::create_dir_all(&dest)?;
+        let db = tauri::async_runtime::block_on(async {
+          let options = sqlx::sqlite::SqliteConnectOptions::new().filename(data.join("streamvault.db")).create_if_missing(true);
+          let db = sqlx::SqlitePool::connect_with(options).await?;
+          sqlx::migrate!("../migrations").run(&db).await?;
+          sqlx::query("UPDATE jobs SET state='interrupted' WHERE state IN ('downloading','processing','verifying')").execute(&db).await?;
+          Ok::<_, Box<dyn std::error::Error>>(db)
+        })?;
+        app.manage(Arc::new(AppState { db, analyses: Mutex::new(HashMap::new()), processes: Mutex::new(HashMap::new()), destination: dest, slots: Semaphore::new(2) }));
+        Ok(())
+    }).invoke_handler(tauri::generate_handler![engine_status, analyze_media, list_jobs, enqueue_download, cancel_job]).run(tauri::generate_context!()).expect("Tauri startup failed");
+}
