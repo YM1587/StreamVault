@@ -32,6 +32,7 @@ struct Job {
     path: Option<String>,
     error: Option<String>,
     created_at: String,
+    attempt: i64,
 }
 
 fn tool(name: &str) -> PathBuf {
@@ -135,7 +136,7 @@ async fn analyze_media(url: String, state: State<'_, Arc<AppState>>) -> Result<M
 #[tauri::command]
 async fn list_jobs(state: State<'_, Arc<AppState>>) -> Result<Vec<Job>, String> {
     sqlx::query_as::<_, Job>(
-        "SELECT id,title,state,path,error,created_at FROM jobs ORDER BY created_at DESC LIMIT 500",
+        "SELECT id,title,state,path,error,created_at,attempt FROM jobs ORDER BY created_at DESC LIMIT 500",
     )
     .fetch_all(&state.db)
     .await
@@ -268,7 +269,7 @@ async fn enqueue_download(
       .bind(id.to_string()).bind(&info.title).bind(&url).bind(&format_id).bind("queued")
       .bind(&settings.destination).bind(format_json).execute(&state.db).await.map_err(|e| e.to_string())?;
     let job = sqlx::query_as::<_, Job>(
-        "SELECT id,title,state,path,error,created_at FROM jobs WHERE id=?",
+        "SELECT id,title,state,path,error,created_at,attempt FROM jobs WHERE id=?",
     )
     .bind(id.to_string())
     .fetch_one(&state.db)
@@ -276,7 +277,45 @@ async fn enqueue_download(
     .map_err(|e| e.to_string())?;
     let state = state.inner().clone();
     tokio::spawn(async move {
-        run_download(id, url, selected, destination, app, state).await;
+        run_download(id, 1, url, selected, destination, app, state).await;
+    });
+    Ok(job)
+}
+
+#[tauri::command]
+async fn retry_job(
+    id: String,
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Job, String> {
+    let job_id = Uuid::parse_str(&id).map_err(|_| "Invalid job ID")?;
+    let row = sqlx::query_as::<_, (String, String, String, i64)>(
+        "SELECT url,format_json,destination,attempt FROM jobs WHERE id=? AND state IN ('failed','canceled','interrupted')"
+    ).bind(&id).fetch_optional(&state.db).await.map_err(|e| e.to_string())?
+        .ok_or("This job cannot be retried")?;
+    let selected: MediaFormat = serde_json::from_str(&row.1)
+        .map_err(|_| "Stored format is invalid; analyze the source again")?;
+    let destination = PathBuf::from(&row.2);
+    if !destination.is_dir() {
+        return Err(
+            "The saved destination is unavailable; select a new folder and analyze again".into(),
+        );
+    }
+    let updated = sqlx::query("UPDATE jobs SET state='queued',attempt=attempt+1,error=NULL,path=NULL WHERE id=? AND state IN ('failed','canceled','interrupted')")
+        .bind(&id).execute(&state.db).await.map_err(|e| e.to_string())?;
+    if updated.rows_affected() != 1 {
+        return Err("This job is already being retried".into());
+    }
+    let job = sqlx::query_as::<_, Job>(
+        "SELECT id,title,state,path,error,created_at,attempt FROM jobs WHERE id=?",
+    )
+    .bind(&id)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|e| e.to_string())?;
+    let state = state.inner().clone();
+    tokio::spawn(async move {
+        run_download(job_id, row.3 + 1, row.0, selected, destination, app, state).await;
     });
     Ok(job)
 }
@@ -315,6 +354,7 @@ async fn set_state(
 
 async fn run_download(
     id: Uuid,
+    attempt: i64,
     url: String,
     selected: MediaFormat,
     destination: PathBuf,
@@ -339,7 +379,7 @@ async fn run_download(
     state.processes.lock().await.insert(id, cancel_tx);
     let staging = destination
         .join(".streamvault-staging")
-        .join(id.to_string());
+        .join(format!("{id}-{attempt}"));
     if let Err(e) = tokio::fs::create_dir_all(&staging).await {
         state.processes.lock().await.remove(&id);
         set_state(
@@ -609,7 +649,21 @@ pub fn run() {
           sqlx::query("UPDATE jobs SET state='interrupted' WHERE state IN ('downloading','processing','verifying')").execute(&db).await?;
           Ok::<_, Box<dyn std::error::Error>>(db)
         })?;
-        app.manage(Arc::new(AppState { db, analyses: Mutex::new(HashMap::new()), processes: Mutex::new(HashMap::new()), slots: Semaphore::new(2) }));
+        let state = Arc::new(AppState { db: db.clone(), analyses: Mutex::new(HashMap::new()), processes: Mutex::new(HashMap::new()), slots: Semaphore::new(2) });
+        app.manage(state.clone());
+        let handle = app.handle().clone();
+        tauri::async_runtime::spawn(async move {
+            let pending = sqlx::query_as::<_, (String, String, String, String, i64)>(
+                "SELECT id,url,format_json,destination,attempt FROM jobs WHERE state='queued' AND format_json IS NOT NULL AND destination IS NOT NULL ORDER BY created_at"
+            ).fetch_all(&db).await.unwrap_or_default();
+            for (id, url, format_json, destination, attempt) in pending {
+                if let (Ok(id), Ok(format)) = (Uuid::parse_str(&id), serde_json::from_str::<MediaFormat>(&format_json)) {
+                    let state = state.clone();
+                    let handle = handle.clone();
+                    tokio::spawn(async move { run_download(id, attempt, url, format, PathBuf::from(destination), handle, state).await; });
+                }
+            }
+        });
         Ok(())
-    }).invoke_handler(tauri::generate_handler![engine_status, analyze_media, list_jobs, get_settings, pick_destination, open_file, reveal_file, enqueue_download, cancel_job]).run(tauri::generate_context!()).expect("Tauri startup failed");
+    }).invoke_handler(tauri::generate_handler![engine_status, analyze_media, list_jobs, get_settings, pick_destination, open_file, reveal_file, enqueue_download, cancel_job, retry_job]).run(tauri::generate_context!()).expect("Tauri startup failed");
 }
