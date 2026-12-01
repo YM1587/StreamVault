@@ -1,5 +1,5 @@
 use std::{collections::HashMap, path::PathBuf, process::Stdio, sync::Arc};
-use streamvault_core::{validate_url, JobState, MediaFormat, MediaInfo};
+use streamvault_core::{safe_filename, validate_url, JobState, MediaFormat, MediaInfo};
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
@@ -442,7 +442,7 @@ async fn run_download(
         .await;
         return;
     }
-    let output = staging.join("%(title).120B.%(ext)s");
+    let output = staging.join("media.%(ext)s");
     let selection = if selected.height.is_some() && selected.audio_codec.as_deref() == Some("none")
     {
         format!("{}+bestaudio", selected.id)
@@ -643,8 +643,49 @@ async fn run_download(
         .await;
         return;
     }
-    let name = source.file_name().unwrap_or_default();
-    let final_path = destination.join(name);
+    let extension = source
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !["mp4", "mkv", "webm", "m4a", "mp3", "opus", "wav"].contains(&extension.as_str()) {
+        set_state(
+            id,
+            JobState::Failed,
+            &app,
+            &state,
+            None,
+            Some("Output container is unsupported".into()),
+        )
+        .await;
+        return;
+    }
+    let title = match sqlx::query_scalar::<_, String>("SELECT title FROM jobs WHERE id=?")
+        .bind(id.to_string())
+        .fetch_one(&state.db)
+        .await
+    {
+        Ok(title) => title,
+        Err(_) => {
+            set_state(
+                id,
+                JobState::Failed,
+                &app,
+                &state,
+                None,
+                Some("Download record is unavailable".into()),
+            )
+            .await;
+            return;
+        }
+    };
+    let final_name = format!(
+        "{}-{}.{}",
+        safe_filename(&title),
+        &id.to_string()[..8],
+        extension
+    );
+    let final_path = destination.join(final_name);
     if final_path.exists() {
         set_state(
             id,
