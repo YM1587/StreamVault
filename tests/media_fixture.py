@@ -1,6 +1,6 @@
 """Generate and download synthetic media through a controlled local HTTP server."""
 
-import contextlib
+import argparse
 import functools
 import http.server
 import json
@@ -29,6 +29,9 @@ def verify_media(path):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--serve", action="store_true", help="keep the synthetic fixture available for a desktop test")
+    args = parser.parse_args()
     missing = [name for name in ("ffmpeg", "ffprobe", "yt-dlp") if shutil.which(name) is None]
     if missing:
         raise RuntimeError("Required media tools are missing: " + ", ".join(missing))
@@ -53,6 +56,12 @@ def main():
             thread.start()
         try:
             url = f"http://127.0.0.1:{server.server_port}/{source.name}" if server else source.as_uri()
+            if args.serve:
+                if server is None:
+                    raise RuntimeError("This environment does not permit a local fixture server")
+                print(f"Controlled fixture URL: {url}", flush=True)
+                thread.join()
+                return
             output = directory / "downloaded.mp4"
             options = ["--enable-file-urls"] if server is None else []
             run("yt-dlp", "--ignore-config", "--no-playlist", "--no-overwrites", *options, "-o", str(output), url)
