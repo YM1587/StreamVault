@@ -65,6 +65,22 @@ pub fn validate_url(input: &str) -> Result<Url, CoreError> {
     Ok(url)
 }
 
+/// Allows only a literal loopback HTTP address for controlled development fixtures.
+#[cfg(debug_assertions)]
+pub fn validate_fixture_url(input: &str) -> Result<Url, CoreError> {
+    if input.len() > 2048 {
+        return Err(CoreError::InvalidUrl);
+    }
+    let url = Url::parse(input).map_err(|_| CoreError::InvalidUrl)?;
+    if url.scheme() != "http" || !url.username().is_empty() || url.password().is_some() {
+        return Err(CoreError::InvalidUrl);
+    }
+    if !matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "::1")) {
+        return Err(CoreError::PrivateHost);
+    }
+    Ok(url)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MediaFormat {
     pub id: String,
@@ -167,6 +183,14 @@ mod tests {
         assert!(validate_url("http://[::1]/video.mp4").is_err());
         assert!(validate_url("https://media.local/video.mp4").is_err());
         assert!(validate_url("https://example.com/video.mp4").is_ok());
+    }
+    #[test]
+    fn fixture_policy_accepts_only_literal_loopback() {
+        assert!(validate_fixture_url("http://127.0.0.1:8000/media.mp4").is_ok());
+        assert!(validate_fixture_url("http://[::1]:8000/media.mp4").is_ok());
+        assert!(validate_fixture_url("http://localhost:8000/media.mp4").is_err());
+        assert!(validate_fixture_url("http://192.168.1.1/media.mp4").is_err());
+        assert!(validate_fixture_url("https://127.0.0.1/media.mp4").is_err());
     }
     #[test]
     fn caps_native_quality() {
