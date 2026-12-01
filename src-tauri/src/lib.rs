@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 struct AppState {
     db: sqlx::SqlitePool,
+    data_dir: PathBuf,
     analyses: Mutex<HashMap<Uuid, (String, MediaInfo)>>,
     processes: Mutex<HashMap<Uuid, tokio::sync::oneshot::Sender<()>>>,
     slots: Semaphore,
@@ -48,15 +49,22 @@ fn tool(name: &str) -> PathBuf {
 }
 
 #[tauri::command]
-async fn engine_status() -> HashMap<String, String> {
+async fn engine_status(state: State<'_, Arc<AppState>>) -> HashMap<String, String> {
     let mut result = HashMap::new();
     for name in ["yt-dlp", "ffmpeg", "ffprobe"] {
         let value = match Command::new(tool(name)).arg("--version").output().await {
-            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .next()
-                .unwrap_or("unknown")
-                .to_string(),
+            Ok(o) if o.status.success() => {
+                let text = if o.stdout.is_empty() {
+                    &o.stderr
+                } else {
+                    &o.stdout
+                };
+                String::from_utf8_lossy(text)
+                    .lines()
+                    .next()
+                    .unwrap_or("unknown")
+                    .to_string()
+            }
             _ => "Unavailable".into(),
         };
         result.insert(name.into(), value);
@@ -64,6 +72,25 @@ async fn engine_status() -> HashMap<String, String> {
     result.insert("version".into(), env!("CARGO_PKG_VERSION").into());
     result.insert("os".into(), std::env::consts::OS.into());
     result.insert("architecture".into(), std::env::consts::ARCH.into());
+    result.insert(
+        "data_directory".into(),
+        state.data_dir.to_string_lossy().into_owned(),
+    );
+    result.insert(
+        "database".into(),
+        if sqlx::query("SELECT 1").execute(&state.db).await.is_ok() {
+            "Healthy"
+        } else {
+            "Unavailable"
+        }
+        .into(),
+    );
+    result.insert(
+        "git_commit".into(),
+        option_env!("STREAMVAULT_GIT_COMMIT")
+            .unwrap_or("Unavailable")
+            .into(),
+    );
     result
 }
 
@@ -290,7 +317,7 @@ async fn retry_job(
 ) -> Result<Job, String> {
     let job_id = Uuid::parse_str(&id).map_err(|_| "Invalid job ID")?;
     let row = sqlx::query_as::<_, (String, String, String, i64)>(
-        "SELECT url,format_json,destination,attempt FROM jobs WHERE id=? AND state IN ('failed','canceled','interrupted')"
+        "SELECT url,format_json,destination,attempt FROM jobs WHERE id=? AND format_json IS NOT NULL AND destination IS NOT NULL AND state IN ('failed','canceled','interrupted')"
     ).bind(&id).fetch_optional(&state.db).await.map_err(|e| e.to_string())?
         .ok_or("This job cannot be retried")?;
     let selected: MediaFormat = serde_json::from_str(&row.1)
@@ -647,9 +674,10 @@ pub fn run() {
           sqlx::query("INSERT OR IGNORE INTO preferences(id,destination,concurrency,theme) VALUES(1,?,2,'dark')")
             .bind(dest.to_string_lossy().into_owned()).execute(&db).await?;
           sqlx::query("UPDATE jobs SET state='interrupted' WHERE state IN ('downloading','processing','verifying')").execute(&db).await?;
+          sqlx::query("UPDATE jobs SET state='interrupted' WHERE state='queued' AND (format_json IS NULL OR destination IS NULL)").execute(&db).await?;
           Ok::<_, Box<dyn std::error::Error>>(db)
         })?;
-        let state = Arc::new(AppState { db: db.clone(), analyses: Mutex::new(HashMap::new()), processes: Mutex::new(HashMap::new()), slots: Semaphore::new(2) });
+        let state = Arc::new(AppState { db: db.clone(), data_dir: data, analyses: Mutex::new(HashMap::new()), processes: Mutex::new(HashMap::new()), slots: Semaphore::new(2) });
         app.manage(state.clone());
         let handle = app.handle().clone();
         tauri::async_runtime::spawn(async move {
