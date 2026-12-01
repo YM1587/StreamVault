@@ -20,6 +20,7 @@ const mediaSchema = z.object({
   source: z.string(),
   duration_seconds: z.number().nullable(),
   formats: z.array(formatSchema),
+  recommended_format_id: z.string().nullable(),
 });
 const jobSchema = z.object({
   id: z.string().uuid(),
