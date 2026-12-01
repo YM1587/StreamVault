@@ -228,11 +228,14 @@ async fn run_download(
     if !set_state(id, JobState::Downloading, &app, &state, None, None).await {
         return;
     }
+    let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+    state.processes.lock().await.insert(id, cancel_tx);
     let staging = state
         .destination
         .join(".streamvault-staging")
         .join(id.to_string());
     if let Err(e) = tokio::fs::create_dir_all(&staging).await {
+        state.processes.lock().await.remove(&id);
         set_state(
             id,
             JobState::Failed,
@@ -274,6 +277,7 @@ async fn run_download(
     let mut child = match child {
         Ok(child) => child,
         Err(_) => {
+            state.processes.lock().await.remove(&id);
             set_state(
                 id,
                 JobState::Failed,
@@ -306,8 +310,6 @@ async fn run_download(
             }
         });
     }
-    let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
-    state.processes.lock().await.insert(id, cancel_tx);
     let status = tokio::select! {
         result = child.wait() => result,
         _ = cancel_rx => {
