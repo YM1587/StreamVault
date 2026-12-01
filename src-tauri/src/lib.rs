@@ -7,7 +7,9 @@ use std::{
 };
 #[cfg(debug_assertions)]
 use streamvault_core::validate_fixture_url;
-use streamvault_core::{safe_filename, validate_url, JobState, MediaFormat, MediaInfo};
+use streamvault_core::{
+    safe_filename, select_best, validate_url, JobState, MediaFormat, MediaInfo,
+};
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
@@ -178,12 +180,14 @@ async fn analyze_media(url: String, state: State<'_, Arc<AppState>>) -> Result<M
                 .collect()
         })
         .unwrap_or_default();
+    let recommended_format_id = select_best(&formats, None).map(|format| format.id.clone());
     let info = MediaInfo {
         analysis_id: Uuid::new_v4(),
         title: v["title"].as_str().unwrap_or("Untitled media").to_string(),
         source: parsed.host_str().unwrap_or("").to_string(),
         duration_seconds: v["duration"].as_f64(),
         formats,
+        recommended_format_id,
     };
     let mut analyses = state.analyses.lock().await;
     analyses.retain(|_, entry| entry.2.elapsed() < Duration::from_secs(600));
