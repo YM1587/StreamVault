@@ -1,4 +1,10 @@
-use std::{collections::HashMap, path::PathBuf, process::Stdio, sync::Arc};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    process::Stdio,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 #[cfg(debug_assertions)]
 use streamvault_core::validate_fixture_url;
 use streamvault_core::{safe_filename, validate_url, JobState, MediaFormat, MediaInfo};
@@ -15,7 +21,7 @@ use uuid::Uuid;
 struct AppState {
     db: sqlx::SqlitePool,
     data_dir: PathBuf,
-    analyses: Mutex<HashMap<Uuid, (String, MediaInfo)>>,
+    analyses: Mutex<HashMap<Uuid, (String, MediaInfo, Instant)>>,
     processes: Mutex<HashMap<Uuid, tokio::sync::oneshot::Sender<()>>>,
     slots: Semaphore,
 }
@@ -151,6 +157,7 @@ async fn analyze_media(url: String, state: State<'_, Arc<AppState>>) -> Result<M
         .map(|items| {
             items
                 .iter()
+                .take(512)
                 .filter_map(|f| {
                     let id = f["format_id"].as_str()?.to_string();
                     Some(MediaFormat {
@@ -176,11 +183,18 @@ async fn analyze_media(url: String, state: State<'_, Arc<AppState>>) -> Result<M
         duration_seconds: v["duration"].as_f64(),
         formats,
     };
-    state
-        .analyses
-        .lock()
-        .await
-        .insert(info.analysis_id, (url, info.clone()));
+    let mut analyses = state.analyses.lock().await;
+    analyses.retain(|_, entry| entry.2.elapsed() < Duration::from_secs(600));
+    if analyses.len() >= 32 {
+        if let Some(oldest) = analyses
+            .iter()
+            .min_by_key(|(_, entry)| entry.2)
+            .map(|(id, _)| *id)
+        {
+            analyses.remove(&oldest);
+        }
+    }
+    analyses.insert(info.analysis_id, (url, info.clone(), Instant::now()));
     Ok(info)
 }
 
@@ -307,13 +321,16 @@ async fn enqueue_download(
     if !authorized {
         return Err("Confirm that you are authorized to save this media".into());
     }
-    let (url, info) = state
+    let (url, info, created_at) = state
         .analyses
         .lock()
         .await
         .get(&analysis_id)
         .cloned()
         .ok_or("Analysis expired; analyze the URL again")?;
+    if created_at.elapsed() >= Duration::from_secs(600) {
+        return Err("Analysis expired; analyze the URL again".into());
+    }
     let selected = info
         .formats
         .iter()
