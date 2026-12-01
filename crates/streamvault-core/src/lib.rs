@@ -129,16 +129,26 @@ pub fn select_best(formats: &[MediaFormat], cap: Option<u32>) -> Option<&MediaFo
 }
 
 pub fn safe_filename(title: &str) -> String {
-    let cleaned: String = title
+    let mut cleaned = String::new();
+    for character in title
         .chars()
         .filter(|c| !c.is_control() && !"<>:\"/\\|?*".contains(*c))
-        .take(120)
-        .collect();
-    let name = cleaned.trim().trim_end_matches(['.', ' ']);
+    {
+        if cleaned.len() + character.len_utf8() > 160 {
+            break;
+        }
+        cleaned.push(character);
+    }
+    let name = cleaned.trim().trim_matches(['.', ' ']);
     let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit()
+            && stem.as_bytes()[3] != b'0');
     if name.is_empty() {
         "media".into()
-    } else if ["CON", "PRN", "AUX", "NUL", "COM1", "LPT1"].contains(&stem.as_str()) {
+    } else if reserved {
         format!("_{name}")
     } else {
         name.into()
@@ -182,5 +192,8 @@ mod tests {
     #[test]
     fn filename_is_safe() {
         assert_eq!(safe_filename("CON"), "_CON");
+        assert_eq!(safe_filename("../LPT9.txt"), "_LPT9.txt");
+        assert!(safe_filename(&"界".repeat(100)).len() <= 160);
+        assert_eq!(safe_filename("..."), "media");
     }
 }
