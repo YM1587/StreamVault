@@ -190,6 +190,19 @@ async fn get_settings(state: State<'_, Arc<AppState>>) -> Result<Settings, Strin
 }
 
 #[tauri::command]
+async fn update_theme(theme: String, state: State<'_, Arc<AppState>>) -> Result<Settings, String> {
+    if theme != "dark" && theme != "light" {
+        return Err("Choose the dark or light theme".into());
+    }
+    sqlx::query("UPDATE preferences SET theme=? WHERE id=1")
+        .bind(theme)
+        .execute(&state.db)
+        .await
+        .map_err(|e| e.to_string())?;
+    get_settings(state).await
+}
+
+#[tauri::command]
 async fn pick_destination(
     app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
@@ -728,5 +741,5 @@ pub fn run() {
             }
         });
         Ok(())
-    }).invoke_handler(tauri::generate_handler![engine_status, analyze_media, list_jobs, get_settings, pick_destination, open_file, reveal_file, enqueue_download, cancel_job, retry_job]).run(tauri::generate_context!()).expect("Tauri startup failed");
+    }).invoke_handler(tauri::generate_handler![engine_status, analyze_media, list_jobs, get_settings, update_theme, pick_destination, open_file, reveal_file, enqueue_download, cancel_job, retry_job]).run(tauri::generate_context!()).expect("Tauri startup failed");
 }
