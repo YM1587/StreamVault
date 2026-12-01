@@ -4,7 +4,7 @@ use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
+    io::AsyncReadExt,
     process::Command,
     sync::{Mutex, Semaphore},
 };
@@ -473,20 +473,46 @@ async fn run_download(
         }
     };
     let stdout = child.stdout.take();
-    if let Some(stdout) = stdout {
+    if let Some(mut stdout) = stdout {
         let app_progress = app.clone();
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if let Some(data) = line.strip_prefix("download:") {
-                    let mut parts = data.split('/');
-                    let done = parts.next().and_then(|v| v.parse::<u64>().ok());
-                    let total = parts.next().and_then(|v| v.parse::<u64>().ok());
-                    if let Some(done) = done {
-                        let _ = app_progress.emit(
-                            "job-progress",
-                            serde_json::json!({"id":id,"done":done,"total":total}),
-                        );
+            let mut chunk = [0_u8; 1024];
+            let mut line = Vec::with_capacity(128);
+            let mut overflow = false;
+            let mut last_emit = tokio::time::Instant::now() - std::time::Duration::from_secs(1);
+            while let Ok(count) = stdout.read(&mut chunk).await {
+                if count == 0 {
+                    break;
+                }
+                for byte in &chunk[..count] {
+                    if *byte == b'\n' {
+                        if !overflow && last_emit.elapsed() >= std::time::Duration::from_millis(250)
+                        {
+                            if let Ok(text) = std::str::from_utf8(&line) {
+                                if let Some(data) = text.strip_prefix("download:") {
+                                    let mut parts = data.trim().split('/');
+                                    let done =
+                                        parts.next().and_then(|value| value.parse::<u64>().ok());
+                                    let total =
+                                        parts.next().and_then(|value| value.parse::<u64>().ok());
+                                    if let Some(done) = done {
+                                        let _ = app_progress.emit(
+                                            "job-progress",
+                                            serde_json::json!({"id":id,"done":done,"total":total}),
+                                        );
+                                        last_emit = tokio::time::Instant::now();
+                                    }
+                                }
+                            }
+                        }
+                        line.clear();
+                        overflow = false;
+                    } else if !overflow {
+                        if line.len() < 512 {
+                            line.push(*byte);
+                        } else {
+                            overflow = true;
+                        }
                     }
                 }
             }
