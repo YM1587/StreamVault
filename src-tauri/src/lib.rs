@@ -182,16 +182,29 @@ async fn set_state(
     state: &AppState,
     path: Option<String>,
     error: Option<String>,
-) {
+) -> bool {
     let name = format!("{next:?}").to_lowercase();
-    let _ = sqlx::query("UPDATE jobs SET state=?,path=COALESCE(?,path),error=? WHERE id=?")
+    let query = match next {
+        JobState::Downloading => "UPDATE jobs SET state=?,path=COALESCE(?,path),error=? WHERE id=? AND state='queued'",
+        JobState::Verifying => "UPDATE jobs SET state=?,path=COALESCE(?,path),error=? WHERE id=? AND state='downloading'",
+        JobState::Completed => "UPDATE jobs SET state=?,path=COALESCE(?,path),error=? WHERE id=? AND state='verifying'",
+        JobState::Failed => "UPDATE jobs SET state=?,path=COALESCE(?,path),error=? WHERE id=? AND state IN ('downloading','processing','verifying')",
+        JobState::Canceled => "UPDATE jobs SET state=?,path=COALESCE(?,path),error=? WHERE id=? AND state IN ('queued','downloading')",
+        _ => return false,
+    };
+    let updated = sqlx::query(query)
         .bind(&name)
         .bind(path)
         .bind(error)
         .bind(id.to_string())
         .execute(&state.db)
         .await;
-    let _ = app.emit("job-state-changed", id.to_string());
+    if matches!(updated, Ok(ref result) if result.rows_affected() == 1) {
+        let _ = app.emit("job-state-changed", id.to_string());
+        true
+    } else {
+        false
+    }
 }
 
 async fn run_download(
@@ -212,7 +225,9 @@ async fn run_download(
     if !matches!(queued, Ok(Some(ref v)) if v == "queued") {
         return;
     }
-    set_state(id, JobState::Downloading, &app, &state, None, None).await;
+    if !set_state(id, JobState::Downloading, &app, &state, None, None).await {
+        return;
+    }
     let staging = state
         .destination
         .join(".streamvault-staging")
@@ -322,7 +337,9 @@ async fn run_download(
         .await;
         return;
     }
-    set_state(id, JobState::Verifying, &app, &state, None, None).await;
+    if !set_state(id, JobState::Verifying, &app, &state, None, None).await {
+        return;
+    }
     let mut entries = match tokio::fs::read_dir(&staging).await {
         Ok(v) => v,
         Err(_) => {
