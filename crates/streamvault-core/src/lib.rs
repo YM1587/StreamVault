@@ -104,6 +104,7 @@ pub struct MediaInfo {
     pub source: String,
     pub duration_seconds: Option<f64>,
     pub formats: Vec<MediaFormat>,
+    pub recommended_format_id: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
