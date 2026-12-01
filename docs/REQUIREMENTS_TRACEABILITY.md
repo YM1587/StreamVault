@@ -4,7 +4,7 @@
 |---|---|---|---|
 | URL validation | `streamvault-core::validate_url` | Unit test written, execution blocked by uncached crates | Implemented, unverified |
 | Metadata and formats | `analyze_media` Tauri command | No runtime test | Partial |
-| Quality selection | `select_best`; UI format picker | Unit test written | Partial |
+| Quality selection | Rust recommendation ranks native resolution, reported HDR, frame rate and bitrate; UI uses its format identifier | Unit tests and frontend contract test written, not run | Partial |
 | Authorized download | `enqueue_download`, `run_download` | No fixture run | Partial |
 | Output verification | FFprobe command | No fixture run; stream/quality checks incomplete | Partial |
 | Queue, progress, retry | Bounded worker, progress event, attempt column and retry command | SQLite migration test passed; desktop runtime untested | Partial |
