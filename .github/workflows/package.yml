@@ -36,6 +36,8 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run tauri build -- --target ${{ matrix.target }} --config ${{ matrix.config }}
+      - name: Verify installers and write checksums
+        run: python scripts/verify_artifacts.py ${{ matrix.target }} src-tauri/target/${{ matrix.target }}/release/bundle
       - uses: actions/upload-artifact@v4
         with:
           name: StreamVault-${{ matrix.target }}
