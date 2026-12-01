@@ -91,6 +91,10 @@ pub struct MediaFormat {
     pub audio_codec: Option<String>,
     pub container: Option<String>,
     pub estimated_bytes: Option<u64>,
+    #[serde(default)]
+    pub dynamic_range: Option<String>,
+    #[serde(default)]
+    pub bitrate_kbps: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -140,8 +144,21 @@ pub fn select_best(formats: &[MediaFormat], cap: Option<u32>) -> Option<&MediaFo
         .max_by(|a, b| {
             a.height
                 .cmp(&b.height)
+                .then_with(|| is_hdr(a).cmp(&is_hdr(b)))
                 .then_with(|| a.fps.unwrap_or(0.).total_cmp(&b.fps.unwrap_or(0.)))
+                .then_with(|| {
+                    a.bitrate_kbps
+                        .unwrap_or(0.)
+                        .total_cmp(&b.bitrate_kbps.unwrap_or(0.))
+                })
         })
+}
+
+fn is_hdr(format: &MediaFormat) -> bool {
+    format
+        .dynamic_range
+        .as_deref()
+        .is_some_and(|value| !value.eq_ignore_ascii_case("SDR") && !value.is_empty())
 }
 
 pub fn safe_filename(title: &str) -> String {
@@ -203,10 +220,48 @@ mod tests {
             audio_codec: None,
             container: None,
             estimated_bytes: None,
+            dynamic_range: None,
+            bitrate_kbps: None,
         };
         let f = [mk(1080), mk(2160)];
         assert_eq!(select_best(&f, Some(1080)).unwrap().height, Some(1080));
         assert_eq!(select_best(&f, None).unwrap().height, Some(2160));
+    }
+    #[test]
+    fn ranks_reported_hdr_and_bitrate_without_upscaling() {
+        let mut sdr = MediaFormat {
+            id: "sdr".into(),
+            width: Some(1920),
+            height: Some(1080),
+            fps: Some(30.),
+            video_codec: Some("h264".into()),
+            audio_codec: Some("aac".into()),
+            container: Some("mp4".into()),
+            estimated_bytes: None,
+            dynamic_range: Some("SDR".into()),
+            bitrate_kbps: Some(5000.),
+        };
+        let mut hdr = sdr.clone();
+        hdr.id = "hdr".into();
+        hdr.dynamic_range = Some("HDR10".into());
+        assert_eq!(
+            select_best(&[sdr.clone(), hdr], Some(1080))
+                .unwrap()
+                .id
+                .as_str(),
+            "hdr"
+        );
+        sdr.bitrate_kbps = Some(6000.);
+        let mut higher_bitrate = sdr.clone();
+        higher_bitrate.id = "higher".into();
+        higher_bitrate.bitrate_kbps = Some(7000.);
+        assert_eq!(
+            select_best(&[sdr, higher_bitrate], Some(1080))
+                .unwrap()
+                .id
+                .as_str(),
+            "higher"
+        );
     }
     #[test]
     fn state_machine_rejects_false_completion() {
