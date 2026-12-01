@@ -1,6 +1,8 @@
 use std::{collections::HashMap, path::PathBuf, process::Stdio, sync::Arc};
 use streamvault_core::{validate_url, JobState, MediaFormat, MediaInfo};
 use tauri::{Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::Command,
@@ -12,8 +14,14 @@ struct AppState {
     db: sqlx::SqlitePool,
     analyses: Mutex<HashMap<Uuid, (String, MediaInfo)>>,
     processes: Mutex<HashMap<Uuid, tokio::sync::oneshot::Sender<()>>>,
-    destination: PathBuf,
     slots: Semaphore,
+}
+
+#[derive(serde::Serialize, sqlx::FromRow)]
+struct Settings {
+    destination: String,
+    concurrency: i64,
+    theme: String,
 }
 
 #[derive(serde::Serialize, sqlx::FromRow)]
@@ -135,6 +143,95 @@ async fn list_jobs(state: State<'_, Arc<AppState>>) -> Result<Vec<Job>, String> 
 }
 
 #[tauri::command]
+async fn get_settings(state: State<'_, Arc<AppState>>) -> Result<Settings, String> {
+    sqlx::query_as::<_, Settings>(
+        "SELECT destination,concurrency,theme FROM preferences WHERE id=1",
+    )
+    .fetch_one(&state.db)
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn pick_destination(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<String>, String> {
+    let selection = tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
+        .await
+        .map_err(|_| "Folder selection failed".to_string())?;
+    let Some(selection) = selection else {
+        return Ok(None);
+    };
+    let path = selection
+        .into_path()
+        .map_err(|_| "Select a local folder".to_string())?;
+    let canonical = tokio::fs::canonicalize(&path)
+        .await
+        .map_err(|_| "Selected folder is unavailable".to_string())?;
+    if !tokio::fs::metadata(&canonical)
+        .await
+        .map_err(|_| "Selected folder is unavailable".to_string())?
+        .is_dir()
+    {
+        return Err("Select a folder, not a file".into());
+    }
+    let value = canonical.to_string_lossy().into_owned();
+    sqlx::query("UPDATE preferences SET destination=? WHERE id=1")
+        .bind(&value)
+        .execute(&state.db)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(Some(value))
+}
+
+async fn completed_path(id: &str, state: &AppState) -> Result<PathBuf, String> {
+    let row =
+        sqlx::query_as::<_, (String, Option<String>)>("SELECT state,path FROM jobs WHERE id=?")
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or("Download record was not found")?;
+    if row.0 != "completed" {
+        return Err("The download has not completed".into());
+    }
+    let path = PathBuf::from(row.1.ok_or("Completed file path is missing")?);
+    if !tokio::fs::metadata(&path)
+        .await
+        .map_err(|_| "The downloaded file was moved or deleted".to_string())?
+        .is_file()
+    {
+        return Err("The downloaded file is unavailable".into());
+    }
+    Ok(path)
+}
+
+#[tauri::command]
+async fn open_file(
+    id: String,
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let path = completed_path(&id, &state).await?;
+    app.opener()
+        .open_path(path.to_string_lossy().into_owned(), None::<&str>)
+        .map_err(|_| "Could not open the downloaded file".to_string())
+}
+
+#[tauri::command]
+async fn reveal_file(
+    id: String,
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let path = completed_path(&id, &state).await?;
+    app.opener()
+        .reveal_item_in_dir(path)
+        .map_err(|_| "Could not reveal the downloaded file".to_string())
+}
+
+#[tauri::command]
 async fn enqueue_download(
     analysis_id: Uuid,
     format_id: String,
@@ -159,8 +256,17 @@ async fn enqueue_download(
         .cloned()
         .ok_or("Selected format is unavailable")?;
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO jobs(id,title,url,format_id,state,created_at) VALUES(?,?,?,?,?,datetime('now'))")
-      .bind(id.to_string()).bind(&info.title).bind(&url).bind(&format_id).bind("queued").execute(&state.db).await.map_err(|e| e.to_string())?;
+    let settings = sqlx::query_as::<_, Settings>(
+        "SELECT destination,concurrency,theme FROM preferences WHERE id=1",
+    )
+    .fetch_one(&state.db)
+    .await
+    .map_err(|e| e.to_string())?;
+    let destination = PathBuf::from(&settings.destination);
+    let format_json = serde_json::to_string(&selected).map_err(|e| e.to_string())?;
+    sqlx::query("INSERT INTO jobs(id,title,url,format_id,state,created_at,destination,format_json) VALUES(?,?,?,?,?,datetime('now'),?,?)")
+      .bind(id.to_string()).bind(&info.title).bind(&url).bind(&format_id).bind("queued")
+      .bind(&settings.destination).bind(format_json).execute(&state.db).await.map_err(|e| e.to_string())?;
     let job = sqlx::query_as::<_, Job>(
         "SELECT id,title,state,path,error,created_at FROM jobs WHERE id=?",
     )
@@ -170,7 +276,7 @@ async fn enqueue_download(
     .map_err(|e| e.to_string())?;
     let state = state.inner().clone();
     tokio::spawn(async move {
-        run_download(id, url, selected, app, state).await;
+        run_download(id, url, selected, destination, app, state).await;
     });
     Ok(job)
 }
@@ -211,6 +317,7 @@ async fn run_download(
     id: Uuid,
     url: String,
     selected: MediaFormat,
+    destination: PathBuf,
     app: tauri::AppHandle,
     state: Arc<AppState>,
 ) {
@@ -230,8 +337,7 @@ async fn run_download(
     }
     let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
     state.processes.lock().await.insert(id, cancel_tx);
-    let staging = state
-        .destination
+    let staging = destination
         .join(".streamvault-staging")
         .join(id.to_string());
     if let Err(e) = tokio::fs::create_dir_all(&staging).await {
@@ -423,7 +529,7 @@ async fn run_download(
         return;
     }
     let name = source.file_name().unwrap_or_default();
-    let final_path = state.destination.join(name);
+    let final_path = destination.join(name);
     if final_path.exists() {
         set_state(
             id,
@@ -486,7 +592,10 @@ async fn cancel_job(
 
 pub fn run() {
     tracing_subscriber::fmt::init();
-    tauri::Builder::default().setup(|app| {
+    tauri::Builder::default()
+    .plugin(tauri_plugin_dialog::init())
+    .plugin(tauri_plugin_opener::init())
+    .setup(|app| {
         let data = app.path().app_data_dir()?;
         std::fs::create_dir_all(&data)?;
         let dest = dirs::download_dir().unwrap_or_else(|| data.clone()).join("StreamVault");
@@ -495,10 +604,12 @@ pub fn run() {
           let options = sqlx::sqlite::SqliteConnectOptions::new().filename(data.join("streamvault.db")).create_if_missing(true);
           let db = sqlx::SqlitePool::connect_with(options).await?;
           sqlx::migrate!("../migrations").run(&db).await?;
+          sqlx::query("INSERT OR IGNORE INTO preferences(id,destination,concurrency,theme) VALUES(1,?,2,'dark')")
+            .bind(dest.to_string_lossy().into_owned()).execute(&db).await?;
           sqlx::query("UPDATE jobs SET state='interrupted' WHERE state IN ('downloading','processing','verifying')").execute(&db).await?;
           Ok::<_, Box<dyn std::error::Error>>(db)
         })?;
-        app.manage(Arc::new(AppState { db, analyses: Mutex::new(HashMap::new()), processes: Mutex::new(HashMap::new()), destination: dest, slots: Semaphore::new(2) }));
+        app.manage(Arc::new(AppState { db, analyses: Mutex::new(HashMap::new()), processes: Mutex::new(HashMap::new()), slots: Semaphore::new(2) }));
         Ok(())
-    }).invoke_handler(tauri::generate_handler![engine_status, analyze_media, list_jobs, enqueue_download, cancel_job]).run(tauri::generate_context!()).expect("Tauri startup failed");
+    }).invoke_handler(tauri::generate_handler![engine_status, analyze_media, list_jobs, get_settings, pick_destination, open_file, reveal_file, enqueue_download, cancel_job]).run(tauri::generate_context!()).expect("Tauri startup failed");
 }
