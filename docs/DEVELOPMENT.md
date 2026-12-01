@@ -14,3 +14,4 @@ Production packaging is blocked until each target has checksum verified bundled 
 ## Controlled local fixture
 
 Debug builds reject private media addresses by default. For a controlled test server bound to the literal loopback address, set `STREAMVAULT_ALLOW_LOCAL_FIXTURE=1` before `npm run tauri dev`. This exception accepts only plain HTTP on `127.0.0.1` or `::1` and is absent from release builds. `python3 tests/media_fixture.py` generates and verifies the synthetic high-resolution fixture independently of the app; its HTTP path needs a runner that permits loopback sockets.
+Run `python3 tests/media_fixture.py --serve` in a separate terminal to keep the generated clip available. Paste the printed URL into the debug desktop app. Stop the fixture server after testing; its temporary media is then removed.
