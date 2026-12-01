@@ -14,10 +14,12 @@ describe('desktop media contract', () => {
     mockedInvoke.mockResolvedValue({
       analysis_id: '5de4e7f2-0c45-4f64-b82d-0321551987ee',
       title: 'Synthetic fixture', source: 'example.com', duration_seconds: 1,
-      formats: [{ id: 'video', width: 3840, height: 2160, fps: 30, video_codec: 'h264', audio_codec: 'aac', container: 'mp4', estimated_bytes: null }],
+      formats: [{ id: 'video', width: 3840, height: 2160, fps: 30, video_codec: 'h264', audio_codec: 'aac', container: 'mp4', estimated_bytes: null, dynamic_range: 'HDR10', bitrate_kbps: 8500 }],
     });
     const result = await mediaClient.analyze('https://example.com/fixture');
     expect(result.formats.map(format => format.height)).toEqual([2160]);
+    expect(result.formats[0].dynamic_range).toBe('HDR10');
+    expect(result.formats[0].bitrate_kbps).toBe(8500);
     expect(mockedInvoke).toHaveBeenCalledWith('analyze_media', { url: 'https://example.com/fixture' });
   });
 
