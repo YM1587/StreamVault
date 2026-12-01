@@ -58,6 +58,25 @@ class MigrationTests(unittest.TestCase):
                     ("queued", 2),
                 )
 
+    def test_history_removal_keeps_downloaded_media(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "saved.mp4"
+            output.write_bytes(b"user media placeholder")
+            with sqlite3.connect(":memory:") as connection:
+                for migration in MIGRATIONS:
+                    connection.executescript(migration.read_text(encoding="utf-8"))
+                connection.execute(
+                    """INSERT INTO jobs(id,title,url,format_id,state,created_at,path)
+                    VALUES('done','Saved','https://example.com/video','best','completed','2026-12-01',?)""",
+                    (str(output),),
+                )
+                connection.execute(
+                    "DELETE FROM jobs WHERE id='done' AND state IN "
+                    "('completed','failed','canceled','interrupted')"
+                )
+                self.assertEqual(connection.execute("SELECT count(*) FROM jobs").fetchone()[0], 0)
+            self.assertEqual(output.read_bytes(), b"user media placeholder")
+
 
 if __name__ == "__main__":
     unittest.main()
