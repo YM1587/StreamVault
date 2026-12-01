@@ -1,0 +1,23 @@
+# Implementation plan — 2026-12-01
+
+Status: **incomplete development build**. No platform or release is verified.
+
+## Evidence and decisions
+- Source PRD is `StreamVault_PRD.docx`; the requested Markdown copy was absent. Keep the DOCX authoritative until the owner supplies a Markdown revision.
+- UI reference is a nested packed HTML design board. Its interactive page uses simulated data. The React shell follows its dark charcoal, mint accent, compact sidebar, overview and download-card hierarchy.
+- Master prompt overrides PRD's Windows-first and deferred macOS/Linux wording. All four mandatory targets are release gates.
+- Workstation: Ubuntu 22.04.5 x86_64, Rust 1.97.1, Node 24.18.0, npm 11.16.0, yt-dlp 2026.06.09, FFmpeg/FFprobe present. GTK3 and WebKitGTK 4.1 pkg-config files absent; native Linux Tauri launch/build blocked pending system packages.
+
+## Milestones
+- [x] Inspect supplied repository, DOCX and packed HTML.
+- [x] Establish Cargo workspace, React shell, Tauri configuration, typed IPC, initial CI.
+- [x] Add URL validation, format model, job state model and SQLite schema.
+- [~] Replace simulated overview with actual analysis and job creation. Download execution exists but needs runtime verification and hardening.
+- [ ] Lock dependencies and pass local checks; package minimal shell on four native runners. npm registry access is unavailable and `@tauri-apps/api` is not cached, so `package-lock.json` could not be generated. Cargo registry cache also lacks `dirs`, so `Cargo.lock` and Rust tests remain blocked.
+- [ ] Add trusted, checksum verified sidecars for every target and license notices.
+- [ ] Implement bounded queue, progress parser/events, cancellation trees, retry, settings and folder picker.
+- [ ] Add synthetic media fixtures and native resolution verification.
+- [ ] Implement comprehensive diagnostics, updater, signing, installer smoke tests and release gates.
+- [ ] Complete advanced PRD features and accessibility validation.
+
+2026-12-01 continuation: added a bounded two-slot worker, backend byte-progress events, no-overwrite publication, and CI package/release preflight definitions. These remain uncompiled and untested because DNS resolution for crates.io and npm registry failed. The package workflow deliberately fails until lockfiles and verified sidecars exist. It does not establish release readiness.
