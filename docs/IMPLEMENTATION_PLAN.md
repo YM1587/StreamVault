@@ -21,3 +21,5 @@ Status: **incomplete development build**. No platform or release is verified.
 - [ ] Complete advanced PRD features and accessibility validation.
 
 2026-12-01 continuation: added a bounded two-slot worker, backend byte-progress events, no-overwrite publication, and CI package/release preflight definitions. These remain uncompiled and untested because DNS resolution for crates.io and npm registry failed. The package workflow deliberately fails until lockfiles and verified sidecars exist. It does not establish release readiness.
+
+Tracking rule: each implementation file is staged and committed separately with a plain past-tense message. The supplied DOCX and HTML references remain untracked and untouched. Download verification now checks audio presence and selected video dimensions with FFprobe; runtime behavior is still untested.
