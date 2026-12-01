@@ -171,6 +171,8 @@ async fn analyze_media(url: String, state: State<'_, Arc<AppState>>) -> Result<M
                         estimated_bytes: f["filesize"]
                             .as_u64()
                             .or_else(|| f["filesize_approx"].as_u64()),
+                        dynamic_range: f["dynamic_range"].as_str().map(str::to_owned),
+                        bitrate_kbps: f["tbr"].as_f64(),
                     })
                 })
                 .collect()
