@@ -152,9 +152,12 @@ async fn enqueue_download(
         .get(&analysis_id)
         .cloned()
         .ok_or("Analysis expired; analyze the URL again")?;
-    if !info.formats.iter().any(|f| f.id == format_id) {
-        return Err("Selected format is unavailable".into());
-    }
+    let selected = info
+        .formats
+        .iter()
+        .find(|f| f.id == format_id)
+        .cloned()
+        .ok_or("Selected format is unavailable")?;
     let id = Uuid::new_v4();
     sqlx::query("INSERT INTO jobs(id,title,url,format_id,state,created_at) VALUES(?,?,?,?,?,datetime('now'))")
       .bind(id.to_string()).bind(&info.title).bind(&url).bind(&format_id).bind("queued").execute(&state.db).await.map_err(|e| e.to_string())?;
@@ -167,7 +170,7 @@ async fn enqueue_download(
     .map_err(|e| e.to_string())?;
     let state = state.inner().clone();
     tokio::spawn(async move {
-        run_download(id, url, format_id, app, state).await;
+        run_download(id, url, selected, app, state).await;
     });
     Ok(job)
 }
@@ -194,7 +197,7 @@ async fn set_state(
 async fn run_download(
     id: Uuid,
     url: String,
-    format_id: String,
+    selected: MediaFormat,
     app: tauri::AppHandle,
     state: Arc<AppState>,
 ) {
@@ -227,6 +230,12 @@ async fn run_download(
         return;
     }
     let output = staging.join("%(title).120B.%(ext)s");
+    let selection = if selected.height.is_some() && selected.audio_codec.as_deref() == Some("none")
+    {
+        format!("{}+bestaudio", selected.id)
+    } else {
+        selected.id.clone()
+    };
     let child = Command::new(tool("yt-dlp"))
         .args([
             "--ignore-config",
@@ -236,7 +245,7 @@ async fn run_download(
             "--progress-template",
             "download:%(progress.downloaded_bytes)s/%(progress.total_bytes)s",
             "-f",
-            &format_id,
+            &selection,
             "--ffmpeg-location",
         ])
         .arg(tool("ffmpeg"))
@@ -353,16 +362,36 @@ async fn run_download(
             "-v",
             "error",
             "-show_entries",
-            "stream=codec_type",
+            "stream=codec_type,width,height",
             "-of",
             "json",
         ])
         .arg(&source)
         .output()
         .await;
-    if !probe.is_ok_and(|v| {
-        v.status.success() && String::from_utf8_lossy(&v.stdout).contains("codec_type")
-    }) {
+    let verified = probe.is_ok_and(|output| {
+        if !output.status.success() {
+            return false;
+        }
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else {
+            return false;
+        };
+        let Some(streams) = value["streams"].as_array() else {
+            return false;
+        };
+        let has_audio = streams.iter().any(|stream| stream["codec_type"] == "audio");
+        let has_video = streams.iter().any(|stream| {
+            stream["codec_type"] == "video"
+                && selected
+                    .width
+                    .is_none_or(|width| stream["width"].as_u64() == Some(u64::from(width)))
+                && selected
+                    .height
+                    .is_none_or(|height| stream["height"].as_u64() == Some(u64::from(height)))
+        });
+        has_audio && (selected.height.is_none() || has_video)
+    });
+    if !verified {
         set_state(
             id,
             JobState::Failed,
