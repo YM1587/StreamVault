@@ -4,7 +4,7 @@ use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     process::Command,
     sync::{Mutex, Semaphore},
 };
@@ -97,31 +97,40 @@ async fn engine_status(state: State<'_, Arc<AppState>>) -> HashMap<String, Strin
 #[tauri::command]
 async fn analyze_media(url: String, state: State<'_, Arc<AppState>>) -> Result<MediaInfo, String> {
     let parsed = validate_url(&url).map_err(|e| e.to_string())?;
-    let output = tokio::time::timeout(
-        std::time::Duration::from_secs(30),
-        Command::new(tool("yt-dlp"))
-            .args([
-                "--ignore-config",
-                "--no-playlist",
-                "--dump-single-json",
-                "--skip-download",
-                "--no-warnings",
-                parsed.as_str(),
-            ])
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .map_err(|_| "Analysis timed out".to_string())?
-    .map_err(|_| "yt-dlp is unavailable".to_string())?;
-    if !output.status.success() {
-        return Err("Media analysis failed. The source may be unsupported or restricted.".into());
-    }
-    if output.stdout.len() > 8_000_000 {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut child = Command::new(tool("yt-dlp"))
+        .args([
+            "--ignore-config",
+            "--no-playlist",
+            "--dump-single-json",
+            "--skip-download",
+            "--no-warnings",
+            parsed.as_str(),
+        ])
+        .kill_on_drop(true)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "yt-dlp is unavailable".to_string())?;
+    let stdout = child.stdout.take().ok_or("Could not read media metadata")?;
+    let mut limited = stdout.take(8_000_001);
+    let mut metadata = Vec::new();
+    let read = tokio::time::timeout_at(deadline, limited.read_to_end(&mut metadata)).await;
+    if metadata.len() > 8_000_000 {
+        let _ = child.kill().await;
         return Err("Media metadata exceeds the allowed size".into());
     }
+    if !matches!(read, Ok(Ok(_))) {
+        let _ = child.kill().await;
+        return Err("Media analysis timed out or failed".into());
+    }
+    let status = tokio::time::timeout_at(deadline, child.wait()).await;
+    if !matches!(status, Ok(Ok(exit)) if exit.success()) {
+        let _ = child.kill().await;
+        return Err("Media analysis failed. The source may be unsupported or restricted.".into());
+    }
     let v: serde_json::Value =
-        serde_json::from_slice(&output.stdout).map_err(|_| "Invalid media metadata".to_string())?;
+        serde_json::from_slice(&metadata).map_err(|_| "Invalid media metadata".to_string())?;
     let formats = v["formats"]
         .as_array()
         .map(|items| {
