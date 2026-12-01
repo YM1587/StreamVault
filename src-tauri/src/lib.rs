@@ -35,7 +35,7 @@ fn tool(name: &str) -> PathBuf {
     let suffix = if cfg!(windows) { ".exe" } else { "" };
     exe.parent()
         .unwrap_or_else(|| std::path::Path::new("."))
-        .join(format!("{name}{}{suffix}", std::env::consts::ARCH))
+        .join(format!("{name}{suffix}"))
 }
 
 #[tauri::command]
