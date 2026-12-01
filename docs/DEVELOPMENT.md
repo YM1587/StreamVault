@@ -10,3 +10,7 @@ Install Rust stable with MSVC targets, Node.js and Visual Studio C++ Build Tools
 Install Xcode Command Line Tools, Rust stable and Node.js. Run `npm ci`, then `npm run tauri dev`. Development media tools are currently resolved from PATH.
 
 Production packaging is blocked until each target has checksum verified bundled tools. Ordinary users must never be asked to install development dependencies.
+
+## Controlled local fixture
+
+Debug builds reject private media addresses by default. For a controlled test server bound to the literal loopback address, set `STREAMVAULT_ALLOW_LOCAL_FIXTURE=1` before `npm run tauri dev`. This exception accepts only plain HTTP on `127.0.0.1` or `::1` and is absent from release builds. `python3 tests/media_fixture.py` generates and verifies the synthetic high-resolution fixture independently of the app; its HTTP path needs a runner that permits loopback sockets.
