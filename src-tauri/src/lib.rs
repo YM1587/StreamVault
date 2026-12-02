@@ -187,6 +187,13 @@ async fn analyze_media(
                         estimated_bytes: f["filesize"]
                             .as_u64()
                             .or_else(|| f["filesize_approx"].as_u64()),
+                        size_basis: if f["filesize"].as_u64().is_some() {
+                            Some("source_reported".into())
+                        } else if f["filesize_approx"].as_u64().is_some() {
+                            Some("estimated".into())
+                        } else {
+                            None
+                        },
                         dynamic_range: f["dynamic_range"].as_str().map(str::to_owned),
                         bitrate_kbps: f["tbr"].as_f64(),
                     })
