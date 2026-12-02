@@ -390,8 +390,8 @@ async fn retry_job(
     state: State<'_, Arc<AppState>>,
 ) -> Result<Job, String> {
     let job_id = Uuid::parse_str(&id).map_err(|_| "Invalid job ID")?;
-    let row = sqlx::query_as::<_, (String, String, String, i64)>(
-        "SELECT url,format_json,destination,attempt FROM jobs WHERE id=? AND format_json IS NOT NULL AND destination IS NOT NULL AND state IN ('failed','canceled','interrupted')"
+    let row = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT url,format_json,destination FROM jobs WHERE id=? AND format_json IS NOT NULL AND destination IS NOT NULL AND state IN ('failed','canceled','interrupted')"
     ).bind(&id).fetch_optional(&state.db).await.map_err(|e| e.to_string())?
         .ok_or("This job cannot be retried")?;
     let selected: MediaFormat = serde_json::from_str(&row.1)
@@ -402,7 +402,7 @@ async fn retry_job(
             "The saved destination is unavailable; select a new folder and analyze again".into(),
         );
     }
-    let updated = sqlx::query("UPDATE jobs SET state='queued',attempt=attempt+1,error=NULL,path=NULL WHERE id=? AND state IN ('failed','canceled','interrupted')")
+    let updated = sqlx::query("UPDATE jobs SET attempt=attempt+CASE WHEN state='interrupted' THEN 0 ELSE 1 END,state='queued',error=NULL,path=NULL WHERE id=? AND state IN ('failed','canceled','interrupted')")
         .bind(&id).execute(&state.db).await.map_err(|e| e.to_string())?;
     if updated.rows_affected() != 1 {
         return Err("This job is already being retried".into());
@@ -414,9 +414,10 @@ async fn retry_job(
     .fetch_one(&state.db)
     .await
     .map_err(|e| e.to_string())?;
+    let attempt = job.attempt;
     let state = state.inner().clone();
     tokio::spawn(async move {
-        run_download(job_id, row.3 + 1, row.0, selected, destination, app, state).await;
+        run_download(job_id, attempt, row.0, selected, destination, app, state).await;
     });
     Ok(job)
 }
@@ -518,6 +519,7 @@ async fn run_download(
             "--ignore-config",
             "--no-playlist",
             "--no-overwrites",
+            "--continue",
             "--newline",
             "--progress-template",
             "download:%(progress.downloaded_bytes)s/%(progress.total_bytes)s",
@@ -796,7 +798,7 @@ async fn run_download(
     match tokio::fs::hard_link(&source, &final_path).await {
         Ok(()) => {
             let _ = tokio::fs::remove_file(&source).await;
-            let _ = tokio::fs::remove_dir(&staging).await;
+            let _ = tokio::fs::remove_dir_all(&staging).await;
             set_state(
                 id,
                 JobState::Completed,
