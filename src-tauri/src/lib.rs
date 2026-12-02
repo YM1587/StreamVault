@@ -61,12 +61,13 @@ async fn engine_status(
 ) -> HashMap<String, String> {
     let mut result = HashMap::new();
     for name in ["yt-dlp", "ffmpeg", "ffprobe"] {
-        let value = match Command::new(tool(name, &app))
-            .arg("--version")
-            .output()
-            .await
-        {
-            Ok(o) if o.status.success() => {
+        let version = tokio::time::timeout(
+            Duration::from_secs(5),
+            Command::new(tool(name, &app)).arg("--version").output(),
+        )
+        .await;
+        let value = match version {
+            Ok(Ok(o)) if o.status.success() => {
                 let text = if o.stdout.is_empty() {
                     &o.stderr
                 } else {
