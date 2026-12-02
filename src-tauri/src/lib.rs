@@ -83,6 +83,27 @@ async fn publish_verified(source: &Path, destination: &Path) -> std::io::Result<
     result
 }
 
+async fn ensure_staging_directory(path: &Path) -> std::io::Result<()> {
+    for directory in [
+        path.parent()
+            .ok_or_else(|| std::io::Error::other("Invalid staging path"))?,
+        path,
+    ] {
+        match tokio::fs::create_dir(directory).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        let metadata = tokio::fs::symlink_metadata(directory).await?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return Err(std::io::Error::other(
+                "Staging path is not a safe directory",
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn engine_status(
     app: tauri::AppHandle,
@@ -550,7 +571,7 @@ async fn run_download(
     let staging = destination
         .join(".streamvault-staging")
         .join(format!("{id}-{attempt}"));
-    if let Err(e) = tokio::fs::create_dir_all(&staging).await {
+    if let Err(e) = ensure_staging_directory(&staging).await {
         state.processes.lock().await.remove(&id);
         set_state(
             id,
