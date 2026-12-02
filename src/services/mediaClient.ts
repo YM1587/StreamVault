@@ -11,6 +11,7 @@ const formatSchema = z.object({
   audio_codec: z.string().nullable(),
   container: z.string().nullable(),
   estimated_bytes: z.number().nullable(),
+  size_basis: z.enum(['source_reported', 'estimated']).nullable().default(null),
   dynamic_range: z.string().nullable().default(null),
   bitrate_kbps: z.number().nullable().default(null),
 });
