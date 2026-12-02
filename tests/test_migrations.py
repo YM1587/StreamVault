@@ -50,8 +50,19 @@ class MigrationTests(unittest.TestCase):
                     (directory, 2, "dark"),
                 )
                 connection.execute(
-                    "UPDATE jobs SET state='queued',attempt=attempt+1 "
-                    "WHERE id='job-one' AND state='interrupted'"
+                    "UPDATE jobs SET attempt=attempt+CASE WHEN state='interrupted' "
+                    "THEN 0 ELSE 1 END,state='queued',error=NULL,path=NULL "
+                    "WHERE id='job-one' AND state IN ('failed','canceled','interrupted')"
+                )
+                self.assertEqual(
+                    connection.execute("SELECT state,attempt FROM jobs").fetchone(),
+                    ("queued", 1),
+                )
+                connection.execute("UPDATE jobs SET state='failed' WHERE id='job-one'")
+                connection.execute(
+                    "UPDATE jobs SET attempt=attempt+CASE WHEN state='interrupted' "
+                    "THEN 0 ELSE 1 END,state='queued' "
+                    "WHERE id='job-one' AND state IN ('failed','canceled','interrupted')"
                 )
                 self.assertEqual(
                     connection.execute("SELECT state,attempt FROM jobs").fetchone(),
