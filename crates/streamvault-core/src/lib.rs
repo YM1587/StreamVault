@@ -92,6 +92,8 @@ pub struct MediaFormat {
     pub container: Option<String>,
     pub estimated_bytes: Option<u64>,
     #[serde(default)]
+    pub size_basis: Option<String>,
+    #[serde(default)]
     pub dynamic_range: Option<String>,
     #[serde(default)]
     pub bitrate_kbps: Option<f64>,
@@ -232,6 +234,7 @@ mod tests {
             audio_codec: None,
             container: None,
             estimated_bytes: None,
+            size_basis: None,
             dynamic_range: None,
             bitrate_kbps: None,
         };
@@ -250,6 +253,7 @@ mod tests {
             audio_codec: Some("aac".into()),
             container: Some("mp4".into()),
             estimated_bytes: None,
+            size_basis: None,
             dynamic_range: Some("SDR".into()),
             bitrate_kbps: Some(5000.),
         };
