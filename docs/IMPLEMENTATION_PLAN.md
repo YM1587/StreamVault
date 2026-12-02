@@ -1,4 +1,4 @@
-# Implementation plan — 2026-12-01
+# Implementation plan — 2026-12-02
 
 Status: **incomplete development build**. No platform or release is verified.
 
@@ -13,7 +13,7 @@ Status: **incomplete development build**. No platform or release is verified.
 - [x] Establish Cargo workspace, React shell, Tauri configuration, typed IPC, initial CI.
 - [x] Add URL validation, format model, job state model and SQLite schema.
 - [~] Replace simulated overview with actual analysis and job creation. Download execution exists but needs runtime verification and hardening.
-- [ ] Lock dependencies and pass local checks; package minimal shell on four native runners. npm registry access is unavailable and `@tauri-apps/api` is not cached, so `package-lock.json` could not be generated. Cargo registry cache also lacks `dirs`, so `Cargo.lock` and Rust tests remain blocked.
+- [ ] Lock dependencies and pass local checks; package minimal shell on four native runners. npm registry access is unavailable and `@tauri-apps/api` is not cached, so `package-lock.json` could not be generated. The unnecessary `dirs` dependency was removed; Cargo's offline registry still lacks `tauri`, so `Cargo.lock` and Rust tests remain blocked.
 - [ ] Add trusted, checksum verified sidecars for every target and license notices.
 - [ ] Implement bounded queue, progress parser/events, cancellation trees, retry, settings and folder picker.
 - [ ] Add synthetic media fixtures and native resolution verification.
@@ -37,3 +37,5 @@ Latest source work: staging uses a fixed file template, final filenames use sani
 Fixture testing now has an explicit debug-only loopback policy, enabled by `STREAMVAULT_ALLOW_LOCAL_FIXTURE=1`; release builds retain the private-address rejection. The fixture script can keep its local server running for a desktop acceptance test. The analysis cache is capped by age, entry count, and format count. The desktop fixture path, Rust tests and live HTTP branch still await a native build environment that permits dependency resolution and local sockets.
 
 The format model now carries optional source HDR and bitrate information. The Rust selector recommends a format using native resolution, HDR, frame rate and bitrate; React uses the returned format identifier and labels estimated bitrate. Existing saved format JSON remains readable because the new Rust fields default to absent. This path has unit and frontend contract tests written, but neither suite has run because registries are unreachable.
+
+2026-12-02 continuation: default downloads now use Tauri's native path resolver, and release media tools resolve through Tauri's packaged sidecar API. The download selector falls back to genuine video-only media when no companion audio exists. Finalization requires one finished media artifact rather than using the first staging entry; FFprobe accepts video-only output while checking its selected native dimensions. Formatting and the two available Python tests passed. These Rust changes still need compilation and runtime tests once Tauri dependencies and desktop system libraries are available.
