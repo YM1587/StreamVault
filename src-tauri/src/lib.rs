@@ -8,7 +8,7 @@ use std::{
 #[cfg(debug_assertions)]
 use streamvault_core::validate_fixture_url;
 use streamvault_core::{
-    safe_filename, select_best, validate_url, JobState, MediaFormat, MediaInfo,
+    safe_filename, safe_format_id, select_best, validate_url, JobState, MediaFormat, MediaInfo,
 };
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -170,10 +170,16 @@ async fn analyze_media(
                 .take(512)
                 .filter_map(|f| {
                     let id = f["format_id"].as_str()?.to_string();
+                    if !safe_format_id(&id)
+                        || f.get("has_drm")
+                            .is_some_and(|flag| !flag.is_null() && flag.as_bool() != Some(false))
+                    {
+                        return None;
+                    }
                     Some(MediaFormat {
                         id,
-                        width: f["width"].as_u64().map(|x| x as u32),
-                        height: f["height"].as_u64().map(|x| x as u32),
+                        width: f["width"].as_u64().and_then(|x| u32::try_from(x).ok()),
+                        height: f["height"].as_u64().and_then(|x| u32::try_from(x).ok()),
                         fps: f["fps"].as_f64(),
                         video_codec: f["vcodec"].as_str().map(str::to_owned),
                         audio_codec: f["acodec"].as_str().map(str::to_owned),
@@ -468,6 +474,18 @@ async fn run_download(
         return;
     }
     if !set_state(id, JobState::Downloading, &app, &state, None, None).await {
+        return;
+    }
+    if !safe_format_id(&selected.id) {
+        set_state(
+            id,
+            JobState::Failed,
+            &app,
+            &state,
+            None,
+            Some("Stored media format is invalid; analyze the source again".into()),
+        )
+        .await;
         return;
     }
     let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
