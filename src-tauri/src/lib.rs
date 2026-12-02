@@ -46,23 +46,26 @@ struct Job {
     attempt: i64,
 }
 
-fn tool(name: &str) -> PathBuf {
+fn tool(name: &str, app: &tauri::AppHandle) -> PathBuf {
     // Development fallback is intentional. Release builds must package verified sidecars.
     if cfg!(debug_assertions) {
         return name.into();
     }
-    let exe = std::env::current_exe().unwrap_or_default();
-    let suffix = if cfg!(windows) { ".exe" } else { "" };
-    exe.parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .join(format!("{name}{suffix}"))
+    app.path().resolve_external_bin(name).unwrap_or_default()
 }
 
 #[tauri::command]
-async fn engine_status(state: State<'_, Arc<AppState>>) -> HashMap<String, String> {
+async fn engine_status(
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> HashMap<String, String> {
     let mut result = HashMap::new();
     for name in ["yt-dlp", "ffmpeg", "ffprobe"] {
-        let value = match Command::new(tool(name)).arg("--version").output().await {
+        let value = match Command::new(tool(name, &app))
+            .arg("--version")
+            .output()
+            .await
+        {
             Ok(o) if o.status.success() => {
                 let text = if o.stdout.is_empty() {
                     &o.stderr
@@ -105,7 +108,11 @@ async fn engine_status(state: State<'_, Arc<AppState>>) -> HashMap<String, Strin
 }
 
 #[tauri::command]
-async fn analyze_media(url: String, state: State<'_, Arc<AppState>>) -> Result<MediaInfo, String> {
+async fn analyze_media(
+    url: String,
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<MediaInfo, String> {
     let parsed = match validate_url(&url) {
         Ok(parsed) => parsed,
         Err(error) => {
@@ -121,7 +128,7 @@ async fn analyze_media(url: String, state: State<'_, Arc<AppState>>) -> Result<M
         }
     };
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
-    let mut child = Command::new(tool("yt-dlp"))
+    let mut child = Command::new(tool("yt-dlp", &app))
         .args([
             "--ignore-config",
             "--no-playlist",
@@ -487,7 +494,7 @@ async fn run_download(
     } else {
         selected.id.clone()
     };
-    let child = Command::new(tool("yt-dlp"))
+    let child = Command::new(tool("yt-dlp", &app))
         .args([
             "--ignore-config",
             "--no-playlist",
@@ -499,7 +506,7 @@ async fn run_download(
             &selection,
             "--ffmpeg-location",
         ])
-        .arg(tool("ffmpeg"))
+        .arg(tool("ffmpeg", &app))
         .arg("-o")
         .arg(&output)
         .arg(&url)
@@ -657,7 +664,7 @@ async fn run_download(
     }
     let probe = tokio::time::timeout(
         std::time::Duration::from_secs(30),
-        Command::new(tool("ffprobe"))
+        Command::new(tool("ffprobe", &app))
             .args([
                 "-v",
                 "error",
