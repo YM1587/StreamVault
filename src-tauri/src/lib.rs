@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
     time::{Duration, Instant},
@@ -52,6 +52,35 @@ fn tool(name: &str, app: &tauri::AppHandle) -> PathBuf {
         return name.into();
     }
     app.path().resolve_external_bin(name).unwrap_or_default()
+}
+
+async fn publish_verified(source: &Path, destination: &Path) -> std::io::Result<()> {
+    match tokio::fs::hard_link(source, destination).await {
+        Ok(()) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Err(error),
+        Err(_) => {}
+    }
+
+    let mut input = tokio::fs::File::open(source).await?;
+    let expected = input.metadata().await?.len();
+    let mut output = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)
+        .await?;
+    let result = async {
+        let copied = tokio::io::copy(&mut input, &mut output).await?;
+        if copied != expected {
+            return Err(std::io::Error::other("Media copy was incomplete"));
+        }
+        output.sync_all().await
+    }
+    .await;
+    drop(output);
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(destination).await;
+    }
+    result
 }
 
 #[tauri::command]
@@ -822,7 +851,7 @@ async fn run_download(
         .await;
         return;
     }
-    match tokio::fs::hard_link(&source, &final_path).await {
+    match publish_verified(&source, &final_path).await {
         Ok(()) => {
             let _ = tokio::fs::remove_file(&source).await;
             let _ = tokio::fs::remove_dir_all(&staging).await;
