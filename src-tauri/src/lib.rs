@@ -483,7 +483,7 @@ async fn run_download(
     let output = staging.join("media.%(ext)s");
     let selection = if selected.height.is_some() && selected.audio_codec.as_deref() == Some("none")
     {
-        format!("{}+bestaudio", selected.id)
+        format!("{}+bestaudio/{}", selected.id, selected.id)
     } else {
         selected.id.clone()
     };
@@ -616,25 +616,31 @@ async fn run_download(
             return;
         }
     };
-    let Some(Ok(entry)) = entries
-        .next_entry()
-        .await
-        .ok()
-        .flatten()
-        .map(Ok::<_, std::io::Error>)
-    else {
+    let mut media_files = Vec::new();
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if ["mp4", "mkv", "webm", "m4a", "mp3", "opus", "wav"].contains(&extension.as_str()) {
+            media_files.push(path);
+        }
+    }
+    if media_files.len() != 1 {
         set_state(
             id,
             JobState::Failed,
             &app,
             &state,
             None,
-            Some("Output is missing".into()),
+            Some("Expected exactly one finished media file".into()),
         )
         .await;
         return;
-    };
-    let source = entry.path();
+    }
+    let source = media_files.remove(0);
     let file = tokio::fs::symlink_metadata(&source).await;
     if !matches!(file, Ok(ref metadata) if metadata.is_file() && !metadata.file_type().is_symlink() && metadata.len() > 0)
     {
@@ -688,7 +694,11 @@ async fn run_download(
                     .height
                     .is_none_or(|height| stream["height"].as_u64() == Some(u64::from(height)))
         });
-        has_audio && (selected.height.is_none() || has_video)
+        if selected.height.is_some() {
+            has_video
+        } else {
+            has_audio
+        }
     });
     if !verified {
         set_state(
