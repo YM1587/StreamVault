@@ -484,6 +484,18 @@ async fn run_download(
     if !set_state(id, JobState::Downloading, &app, &state, None, None).await {
         return;
     }
+    if !matches!(tokio::fs::metadata(&destination).await, Ok(ref metadata) if metadata.is_dir()) {
+        set_state(
+            id,
+            JobState::Failed,
+            &app,
+            &state,
+            None,
+            Some("The saved destination is unavailable; restore it or analyze again with a new folder".into()),
+        )
+        .await;
+        return;
+    }
     if !safe_format_id(&selected.id) {
         set_state(
             id,
