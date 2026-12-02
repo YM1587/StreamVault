@@ -834,7 +834,11 @@ pub fn run() {
     .setup(|app| {
         let data = app.path().app_data_dir()?;
         std::fs::create_dir_all(&data)?;
-        let dest = dirs::download_dir().unwrap_or_else(|| data.clone()).join("StreamVault");
+        let dest = app
+            .path()
+            .download_dir()
+            .unwrap_or_else(|_| data.clone())
+            .join("StreamVault");
         std::fs::create_dir_all(&dest)?;
         let db = tauri::async_runtime::block_on(async {
           let options = sqlx::sqlite::SqliteConnectOptions::new().filename(data.join("streamvault.db")).create_if_missing(true);
