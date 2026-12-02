@@ -498,6 +498,14 @@ async fn run_download(
     }
     let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
     state.processes.lock().await.insert(id, cancel_tx);
+    let still_active = sqlx::query_scalar::<_, String>("SELECT state FROM jobs WHERE id=?")
+        .bind(id.to_string())
+        .fetch_optional(&state.db)
+        .await;
+    if !matches!(still_active, Ok(Some(ref value)) if value == "downloading") {
+        state.processes.lock().await.remove(&id);
+        return;
+    }
     let staging = destination
         .join(".streamvault-staging")
         .join(format!("{id}-{attempt}"));
@@ -840,12 +848,9 @@ async fn cancel_job(
     if let Some(cancel) = state.processes.lock().await.remove(&uid) {
         let _ = cancel.send(());
     } else {
-        sqlx::query("UPDATE jobs SET state='canceled' WHERE id=? AND state='queued'")
-            .bind(&id)
-            .execute(&state.db)
-            .await
-            .map_err(|e| e.to_string())?;
-        let _ = app.emit("job-state-changed", id);
+        if !set_state(uid, JobState::Canceled, &app, &state, None, None).await {
+            return Err("This job cannot be canceled in its current state".into());
+        }
     }
     Ok(())
 }
