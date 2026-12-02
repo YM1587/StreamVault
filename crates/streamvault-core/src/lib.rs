@@ -155,6 +155,17 @@ pub fn select_best(formats: &[MediaFormat], cap: Option<u32>) -> Option<&MediaFo
         })
 }
 
+/// A format identifier is later passed to yt-dlp's format selector, so reject
+/// selector operators and option-like values supplied by untrusted metadata.
+pub fn safe_format_id(id: &str) -> bool {
+    id.len() <= 128
+        && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && id
+            .as_bytes()
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(*byte, b'.' | b'_' | b'-'))
+}
+
 fn is_hdr(format: &MediaFormat) -> bool {
     format
         .dynamic_range
@@ -275,5 +286,15 @@ mod tests {
         assert_eq!(safe_filename("../LPT9.txt"), "_LPT9.txt");
         assert!(safe_filename(&"界".repeat(100)).len() <= 160);
         assert_eq!(safe_filename("..."), "media");
+    }
+    #[test]
+    fn format_identifiers_cannot_change_the_selector() {
+        assert!(safe_format_id("hls-1080p"));
+        assert!(safe_format_id("251"));
+        assert!(!safe_format_id("-S"));
+        assert!(!safe_format_id("18/best"));
+        assert!(!safe_format_id("18+bestaudio"));
+        assert!(!safe_format_id(""));
+        assert!(!safe_format_id(&"a".repeat(129)));
     }
 }
