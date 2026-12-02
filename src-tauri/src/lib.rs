@@ -534,6 +534,24 @@ async fn run_download(
     if !set_state(id, JobState::Downloading, &app, &state, None, None).await {
         return;
     }
+    #[cfg(debug_assertions)]
+    let source_allowed = validate_url(&url).is_ok()
+        || (matches!(std::env::var("STREAMVAULT_ALLOW_LOCAL_FIXTURE"), Ok(value) if value == "1")
+            && validate_fixture_url(&url).is_ok());
+    #[cfg(not(debug_assertions))]
+    let source_allowed = validate_url(&url).is_ok();
+    if !source_allowed {
+        set_state(
+            id,
+            JobState::Failed,
+            &app,
+            &state,
+            None,
+            Some("The saved source URL is no longer allowed; analyze it again".into()),
+        )
+        .await;
+        return;
+    }
     if !matches!(tokio::fs::metadata(&destination).await, Ok(ref metadata) if metadata.is_dir()) {
         set_state(
             id,
