@@ -163,3 +163,40 @@ the existing separate-commit-per-file convention. Generated Tauri schemas and th
 local `.tools/` download engine are ignored. Supplied HTML, PDF, and DOCX design
 references remain untracked and untouched. Earlier uncommitted notes describe the
 state before this checkpoint. No remote push was requested.
+
+### Downloads and library consolidation — subsequent user request
+
+Implemented after the earlier Git checkpoint; the user subsequently requested
+staging and committing these follow-up changes using the same per-file convention:
+
+- Removed Queue and History from navigation. Downloads owns transfer states;
+  Media Library includes completed and active media. Diagnostics and About now
+  live inside Settings.
+- Active transfers show downloaded bytes, total or estimated total, bytes/second,
+  and percentage. Unknown totals do not produce a fabricated percentage. Video
+  and audio transfers are labeled separately; their percentages refer to the
+  current stream. Stale speed readings change to Waiting. Merging and verification
+  have explicit status labels; completed files have no transfer bar or speed.
+- Corrected a real progress integration bug found by the slow-transfer test:
+  yt-dlp consumes the first `download:` as the template type. The template now
+  includes a second literal prefix that the bounded stdout reader recognizes.
+- Added Media Library filters All, Video, Audio, Playlists, and Channels, with
+  collection groups that open their saved items. Playlist membership is retained
+  when each batch item is enqueued. Channels group by source channel identity.
+- Persisted source channel names/IDs, playlist membership, and locally probed file
+  details. Rows/cards show final file size/container, video resolution/frame rate,
+  or audio bitrate as appropriate. Audio artwork is not classified as video.
+- Existing completed files receive local metadata in a background upgrade; their
+  saved links are used to recover channel names. Failed channel recovery can retry
+  on a later startup. No channel is inferred from the title. Existing records with
+  no saved playlist association cannot be retrospectively assigned to a playlist.
+
+Validation: frontend build and 10 frontend tests passed; Rust workspace tests
+passed (7 core, 2 metadata/progress); all 4 SQLite migration tests passed. An
+isolated Linux desktop run against a deliberately slow local video verified live
+size/speed/percentage, byte-identical completed output, persisted 4K file details,
+library categories, removal of Queue/History, and saved quality after restart.
+Screenshots of that test's active transfer and library were visually reviewed.
+The actual existing library recovered Tropical Sounds Radio, Bien, and Manchester
+United channel names and measured details for its three saved videos. Full real
+playlist downloading remains subject to the previously recorded verification gap.
