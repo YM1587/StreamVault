@@ -1,20 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { mediaClient, type Job, type Preferences } from './services/mediaClient';
+import { mediaClient, type Job, type Preferences, type TransferProgress } from './services/mediaClient';
 import { queueLinks, type BatchProgress } from './services/downloadBatch';
-import { Activity, Clipboard, Download, Folder, History, Info, LayoutDashboard, List, PanelLeft, Settings, ShieldCheck, X, Clapperboard, Files } from 'lucide-react';
+import { Clipboard, Download, Folder, LayoutDashboard, PanelLeft, Settings, ShieldCheck, X, Clapperboard, Files } from 'lucide-react';
 import { RecentActivity, WorkViews, type WorkPage } from './components/WorkViews';
 import { AboutView, DiagnosticsView, SettingsView, UnavailablePage } from './components/SupplementalViews';
 import { QualitySelect } from './components/QualitySelect';
 import './style.css';
 
-type Page = 'Overview'|'Downloads'|'Queue'|'Playlists'|'Media Library'|'History'|'Converter'|'Settings'|'Diagnostics'|'About';
-const nav: [Page,React.ComponentType<{size?:number}>][] = [['Overview',LayoutDashboard],['Downloads',Download],['Queue',List],['Playlists',Files],['Media Library',Folder],['History',History],['Converter',Clapperboard],['Settings',Settings],['Diagnostics',Activity],['About',Info]];
+type Page = 'Overview'|'Downloads'|'Playlists'|'Media Library'|'Converter'|'Settings';
+const nav: [Page,React.ComponentType<{size?:number}>][] = [['Overview',LayoutDashboard],['Downloads',Download],['Playlists',Files],['Media Library',Folder],['Converter',Clapperboard],['Settings',Settings]];
 function App(){
  const [preferences,setPreferences]=useState<Preferences|null>(null);
- const [progress,setProgress]=useState<Record<string,{done:number;total:number|null}>>({});
+ const [progress,setProgress]=useState<Record<string,TransferProgress>>({});
  const [collapsed,setCollapsed]=useState(false);
  const [page,setPage]=useState<Page>('Overview');
+ const [settingsTab,setSettingsTab]=useState<'Downloads'|'Diagnostics'|'About'>('Downloads');
  const [url,setUrl]=useState('');
  const [jobs,setJobs]=useState<Job[]>([]);
  const [health,setHealth]=useState<Record<string,string>>({});
@@ -33,7 +34,7 @@ function App(){
    mediaClient.engineStatus().then(setHealth).catch(e=>setError(String(e)));
    mediaClient.getSettings().then(setPreferences).catch(e=>setError(String(e)));
    let mounted=true;let unsubscribe:(()=>void)|undefined;
-   mediaClient.subscribe(refresh,event=>setProgress(p=>({...p,[event.id]:{done:event.done,total:event.total}}))).then(stop=>{if(mounted)unsubscribe=stop;else stop()}).catch(e=>setError(String(e)));
+   mediaClient.subscribe(refresh,event=>setProgress(p=>({...p,[event.id]:event}))).then(stop=>{if(mounted)unsubscribe=stop;else stop()}).catch(e=>setError(String(e)));
    return()=>{mounted=false;unsubscribe?.()};
  },[]);
  useEffect(()=>{const onKey=(event:KeyboardEvent)=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='b'){event.preventDefault();setCollapsed(value=>!value)}};window.addEventListener('keydown',onKey);return()=>window.removeEventListener('keydown',onKey)},[]);
@@ -56,7 +57,7 @@ function App(){
    }catch(e){setError(String(e))}finally{setBusy(false);inFlight.current=false}
  };
  const pickDestination=async()=>{try{const chosen=await mediaClient.pickDestination();if(chosen)setPreferences(p=>p?{...p,destination:chosen}:null)}catch(e){setError(String(e))}};
- const removeRecord=async(id:string)=>{if(!window.confirm('Remove this history record? The downloaded file will stay on your computer.'))return;try{await mediaClient.removeHistory(id);await refresh()}catch(e){setError(String(e))}};
+ const removeRecord=async(id:string)=>{if(!window.confirm('Remove this item from the list? The downloaded file will stay on your computer.'))return;try{await mediaClient.removeHistory(id);await refresh()}catch(e){setError(String(e))}};
  const retry=async(id:string)=>{try{await mediaClient.retry(id);await refresh()}catch(e){setError(String(e))}};
  const cancel=async(id:string)=>{try{await mediaClient.cancel(id);await refresh()}catch(e){setError(String(e))}};
  const runHealth=async()=>{try{setHealth(await mediaClient.engineStatus())}catch(e){setError(String(e))}};
@@ -92,11 +93,14 @@ function App(){
        </div></div>
        <div className="sectiontitle"><h2>Recent downloads</h2><button onClick={()=>setPage('Downloads')}>View all →</button></div><RecentActivity jobs={jobs.slice(0,6)} actions={actions}/>
      </>}
-     {(['Downloads','Queue','Media Library','History'] as Page[]).includes(page)&&<WorkViews page={page as WorkPage} jobs={jobs} actions={actions} onNew={()=>{setPage('Overview');requestAnimationFrame(()=>document.getElementById('url')?.focus())}}/>}
+     {(['Downloads','Media Library'] as Page[]).includes(page)&&<WorkViews key={page} page={page as WorkPage} jobs={jobs} actions={actions} onNew={()=>{setPage('Overview');requestAnimationFrame(()=>document.getElementById('url')?.focus())}}/>}
      {page==='Converter'&&<UnavailablePage kind="Converter"/>}
-     {page==='Diagnostics'&&<DiagnosticsView health={health} error={error} onRun={runHealth} desktop={inDesktop}/>}
-     {page==='Settings'&&<SettingsView preferences={preferences} onQuality={changeQuality} onPickDestination={pickDestination} desktop={inDesktop} busy={busy||saving}/>}
-     {page==='About'&&<AboutView version={health.version} onDiagnostics={()=>setPage('Diagnostics')}/>}
+     {page==='Settings'&&<><div className="work-tabs settings-tabs" role="tablist" aria-label="Settings sections">{(['Downloads','Diagnostics','About'] as const).map(section=><button key={section} role="tab" aria-selected={settingsTab===section} className={settingsTab===section?'selected':''} onClick={()=>setSettingsTab(section)}>{section}</button>)}</div>
+       {settingsTab==='Downloads'&&<SettingsView preferences={preferences} onQuality={changeQuality} onPickDestination={pickDestination} desktop={inDesktop} busy={busy||saving}/>}
+       {settingsTab==='Diagnostics'&&<DiagnosticsView health={health} error={error} onRun={runHealth} desktop={inDesktop}/>}
+       {settingsTab==='About'&&<AboutView version={health.version} onDiagnostics={()=>setSettingsTab('Diagnostics')}/>}
+     </>}
+
    </section></div>
    <footer className="statusbar glass"><span><ShieldCheck size={13}/>{health['yt-dlp']&&health['yt-dlp']!=='Unavailable'?'Engine ready':'Engine unavailable'}</span><span className="mono">{active} active</span></footer>
  </div>
