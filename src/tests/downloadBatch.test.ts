@@ -16,6 +16,11 @@ describe('saved-quality batch downloads', () => {
     expect(result.failures[0].title).toBe('two');
     expect(client.enqueue.mock.calls).toEqual([['analysis', '1080'], ['analysis', '1080']]);
   });
+  it('passes playlist membership into each saved job', async () => {
+    const client = { analyze: vi.fn().mockResolvedValue(analyzed), enqueue: vi.fn().mockResolvedValue({} as Job) };
+    await queueLinks([{...items[0],playlist_name:'Album',playlist_url:'https://example.com/playlist'}], 'best', vi.fn(), () => false, client);
+    expect(client.enqueue).toHaveBeenCalledWith('analysis','best',{name:'Album',url:'https://example.com/playlist'});
+  });
   it('stops after analysis without enqueueing when stop is requested', async () => {
     let stopped = false;
     const client = {
