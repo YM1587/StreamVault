@@ -53,3 +53,113 @@ Output publication now tries a no-overwrite hard link, then streams into a newly
 Staging now creates only its immediate directories and rejects symlinked or non-directory staging paths. This avoids recursive recreation of a removed destination during the normal check-to-create window. Cross-platform filesystem behavior and adversarial race handling still need native tests.
 
 Queued and retried jobs now revalidate their saved source URL immediately before process execution, using the same release restriction on private addresses as initial analysis. The debug-only loopback fixture exception still requires its explicit environment flag. DNS changes and network redirects remain a separate unresolved source-access risk.
+
+## 2026-12-03 session checkpoint
+
+This checkpoint supersedes earlier statements about unavailable dependencies and
+unverified Linux development builds where the evidence below applies. Changes
+remain in the working tree, including new untracked implementation files; they
+have not yet been recorded as Git commits. Supplied design references remain
+untouched. A working-tree record is not a committed backup.
+
+Implemented and checked:
+
+- Limited Cargo builds to one job; development builds have been run in a user
+  systemd scope with MemoryHigh=3G and MemoryMax=4G after the earlier memory-pressure
+  hang. This reduces build pressure, not a guarantee against every freeze.
+- Expanded the frontend toward the supplied HTML layout. Unsupported screens have
+  visual layouts and disabled actions, as the user requested.
+- Fixed development FFmpeg discovery and media-tool version checks.
+- Verified a synthetic high-resolution media workflow on Linux, including download,
+  library persistence after restart, and Open dispatch. Release packaging remains
+  unverified.
+- Bounded download stderr capture now reports HTTP rejection codes safely.
+- Fixed short-video analysis failing the 8 MB metadata cap: request only consumed
+  fields instead of full extractor JSON. The supplied 140-second video previously
+  returned 11.27 MB, mostly caption metadata. Compact metadata passed with both the
+  previous and updated engines.
+- Installed checksum-verified yt-dlp 2026.11.23 standalone Linux binary locally at
+  `.tools/yt-dlp` (ignored by Git). Debug builds prefer it over PATH. Enabled Node
+  for analysis and downloads. A complete 1920x1080 H.264/Opus download was verified
+  with FFprobe; the user subsequently confirmed downloads work well in the app.
+- Styled native format selectors explicitly for readable theme colors and arrows.
+  Build passed; desktop visual acceptance is still pending.
+- Removed the OS/version marker from the top bar. Footer and About information
+  remain available.
+- Made the light-mode main background transparent, removed glass blur in light
+  mode, and retained readable surfaces behind text and controls. User visual review
+  remains pending; this reveals in-app artwork, not the desktop behind the window.
+- Completed download rows and recent activity no longer show progress bars,
+  percentages, or transfer sizes. Completed status and file actions remain.
+  Removed empty Quality, Speed, and ETA table columns. Active items retain progress.
+- Latest frontend build and both existing client contract tests passed. These tests
+  do not constitute visual acceptance of the new styling.
+
+Discussed, not implemented or approved as the next change:
+
+- Simplify quality selection to available resolutions plus Best available, with
+  Audio only separate and technical formats under Advanced. The user requested an
+  explanation before deciding; the current format picker is unchanged.
+- Move full file paths into expandable details.
+- Remove duplicate Engine available indicators.
+- Keep saved quality and size in file details rather than the completed row.
+- Expose Open and Show in folder directly on completed download rows.
+
+Explanation given: ETA means estimated time of arrival, used here for remaining
+download time. Many extractor formats represent the same resolution with different
+codecs, frame rates, audio tracks, or delivery variants, not distinct quality levels.
+
+### Simplified download flow — user-approved follow-up
+
+The user requested a workflow inspired by 4K Video Downloader's remembered
+preferences. This supersedes the pending quality-menu decision and light-mode
+experiment above.
+
+Implemented:
+
+- Default quality is Best available. A compact selector offers resolution caps and
+  Audio only; changing it writes to SQLite and applies to subsequent videos and
+  playlist items. A migration preserves existing destination/concurrency settings.
+- Quality selection happens in the backend per source, not by reusing a previous
+  video's format ID. It chooses the best native resolution at or below the cap,
+  falling back to the lowest offered if none qualifies. Direct streams without
+  dimensions remain downloadable, and storyboard images are excluded.
+- Paste a link and click Download. Analysis and enqueueing happen automatically.
+  Removed the separate Analyze step, technical format picker, preset placeholders,
+  authorization checkbox, and backend confirmation boolean.
+- Removed light-mode UI, theme switching, and the top search/command palette.
+  Simplified Overview to a link field, remembered quality/folder, and recent items.
+  Settings now exposes the working quality and destination preferences. Removed
+  duplicate engine indicators and footer OS/version labels.
+- Playlists now use real flat extraction and sequential analysis/enqueueing with
+  the saved quality. Both the Playlists page and playlist links pasted on Overview
+  use this flow. Individual failures are listed, and Stop adding prevents further
+  enqueueing without canceling already queued jobs.
+
+Validation:
+
+- Frontend build, four frontend tests, seven Rust core tests, and three SQLite
+  migration tests passed. Batch tests cover continuing after an unavailable item
+  and stopping after analysis without enqueueing the pending item.
+- An isolated Linux desktop test completed a one-click synthetic 3840x2160 download
+  with audio, compared output bytes to the source, and verified library persistence.
+  It changed quality to 1080p through the UI, restarted the app, and verified the
+  preference was restored. This caught and fixed the unknown-resolution fallback.
+- Verified playlist extraction against the public single-video playlist in yt-dlp's
+  test suite. Corrected the print stage to `playlist:` after the first probe returned
+  an empty per-video projection. A full real playlist download through the desktop
+  has not yet been verified; the user did not have a playlist link available.
+
+Current playlist limits: 500 entries, bounded 8 MB output, 60-second extraction
+deadline. Keep the app open while items are being added: only enqueued jobs persist
+across shutdown; the unprocessed remainder of a batch is not yet persisted.
+Implementation changes are still uncommitted in the working tree.
+
+### Git checkpoint requested
+
+The user requested committing this work. The implementation, tests, lockfiles,
+required UI assets, and documentation are included in the checkpoint, following
+the existing separate-commit-per-file convention. Generated Tauri schemas and the
+local `.tools/` download engine are ignored. Supplied HTML, PDF, and DOCX design
+references remain untracked and untouched. Earlier uncommitted notes describe the
+state before this checkpoint. No remote push was requested.
