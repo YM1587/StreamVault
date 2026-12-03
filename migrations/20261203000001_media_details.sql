@@ -1,0 +1,6 @@
+ALTER TABLE jobs ADD COLUMN channel TEXT;
+ALTER TABLE jobs ADD COLUMN channel_id TEXT;
+ALTER TABLE jobs ADD COLUMN playlist_name TEXT;
+ALTER TABLE jobs ADD COLUMN playlist_url TEXT;
+ALTER TABLE jobs ADD COLUMN details_json TEXT;
+ALTER TABLE jobs ADD COLUMN details_checked INTEGER NOT NULL DEFAULT 0;
