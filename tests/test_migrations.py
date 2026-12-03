@@ -17,7 +17,7 @@ class MigrationTests(unittest.TestCase):
                 for migration in MIGRATIONS:
                     connection.executescript(migration.read_text(encoding="utf-8"))
                 connection.execute(
-                    "INSERT INTO preferences VALUES(1, ?, 2, 'dark')", (directory,)
+                    "INSERT INTO preferences(id,destination,concurrency,theme) VALUES(1, ?, 2, 'dark')", (directory,)
                 )
                 connection.execute(
                     """INSERT INTO jobs
@@ -68,6 +68,19 @@ class MigrationTests(unittest.TestCase):
                     connection.execute("SELECT state,attempt FROM jobs").fetchone(),
                     ("queued", 2),
                 )
+
+    def test_quality_upgrade_preserves_destination_and_remembers_choice(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "preferences.db"
+            with sqlite3.connect(database) as connection:
+                for migration in MIGRATIONS[:-1]:
+                    connection.executescript(migration.read_text())
+                connection.execute("INSERT INTO preferences VALUES(1, '/saved', 2, 'light')")
+                connection.executescript(MIGRATIONS[-1].read_text())
+                self.assertEqual(connection.execute("SELECT destination,theme,quality FROM preferences").fetchone(), ("/saved", "dark", "best"))
+                connection.execute("UPDATE preferences SET quality='1080'")
+            with sqlite3.connect(database) as connection:
+                self.assertEqual(connection.execute("SELECT quality FROM preferences").fetchone()[0], "1080")
 
     def test_history_removal_keeps_downloaded_media(self):
         with tempfile.TemporaryDirectory() as directory:
