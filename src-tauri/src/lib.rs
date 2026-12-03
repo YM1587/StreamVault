@@ -1,3 +1,5 @@
+mod media_details;
+use media_details::{MediaDetails, TransferProgress};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -25,6 +27,7 @@ use uuid::Uuid;
 // megabytes of caption URLs and fragment data even for a short video.
 const ANALYSIS_TEMPLATE: &str = concat!(
     "{\"title\": %(title)j, \"duration\": %(duration)j, ",
+    "\"channel\": %(channel,uploader)j, \"channel_id\": %(channel_id,uploader_id)j, ",
     "\"formats\": %(formats.:.{format_id,width,height,fps,vcodec,acodec,ext,",
     "filesize,filesize_approx,dynamic_range,tbr,has_drm})j}"
 );
@@ -35,6 +38,7 @@ struct AppState {
     analyses: Mutex<HashMap<Uuid, (String, MediaInfo, Instant)>>,
     processes: Mutex<HashMap<Uuid, tokio::sync::oneshot::Sender<()>>>,
     slots: Semaphore,
+    transfers: Mutex<HashMap<String, TransferProgress>>,
 }
 
 #[derive(serde::Serialize, sqlx::FromRow)]
@@ -54,6 +58,16 @@ struct Job {
     error: Option<String>,
     created_at: String,
     attempt: i64,
+    channel: Option<String>,
+    channel_id: Option<String>,
+    playlist_name: Option<String>,
+    playlist_url: Option<String>,
+    #[serde(skip)]
+    details_json: Option<String>,
+    #[sqlx(skip)]
+    details: Option<MediaDetails>,
+    #[sqlx(skip)]
+    transfer: Option<TransferProgress>,
 }
 
 fn tool(name: &str, app: &tauri::AppHandle) -> PathBuf {
@@ -68,6 +82,89 @@ fn tool(name: &str, app: &tauri::AppHandle) -> PathBuf {
         return name.into();
     }
     app.path().resolve_external_bin(name).unwrap_or_default()
+}
+
+async fn bounded_json(mut command: Command, seconds: u64, limit: u64) -> Option<serde_json::Value> {
+    let mut child = command
+        .kill_on_drop(true)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut output = child.stdout.take()?.take(limit + 1);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
+    let mut bytes = Vec::new();
+    if !matches!(
+        tokio::time::timeout_at(deadline, output.read_to_end(&mut bytes)).await,
+        Ok(Ok(_))
+    ) || bytes.len() as u64 > limit
+    {
+        let _ = child.kill().await;
+        return None;
+    }
+    if !matches!(tokio::time::timeout_at(deadline, child.wait()).await, Ok(Ok(status)) if status.success())
+    {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
+async fn fill_file_details(
+    db: &sqlx::SqlitePool,
+    app: &tauri::AppHandle,
+    id: &str,
+    path: &Path,
+    recover_channel: bool,
+) {
+    let Ok(metadata) = tokio::fs::symlink_metadata(path).await else {
+        return;
+    };
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return;
+    }
+    let mut probe = Command::new(tool("ffprobe", app));
+    probe.args(["-v", "error", "-show_entries", "format=bit_rate:stream=codec_type,height,avg_frame_rate,r_frame_rate,bit_rate:stream_disposition=attached_pic", "-of", "json"]).arg(path);
+    let Some(value) = bounded_json(probe, 20, 128_000).await else {
+        return;
+    };
+    let details = media_details::from_probe(
+        &value,
+        path.extension().and_then(|s| s.to_str()).unwrap_or(""),
+        metadata.len(),
+    );
+    if let Ok(json) = serde_json::to_string(&details) {
+        let _ = sqlx::query("UPDATE jobs SET details_json=?,details_checked=? WHERE id=?")
+            .bind(json)
+            .bind(if recover_channel { 1_i64 } else { 2_i64 })
+            .bind(id)
+            .execute(db)
+            .await;
+    }
+    let _ = app.emit("job-state-changed", id);
+    if recover_channel {
+        if let Ok(Some(url)) =
+            sqlx::query_scalar::<_, String>("SELECT url FROM jobs WHERE id=? AND channel IS NULL")
+                .bind(id)
+                .fetch_optional(db)
+                .await
+        {
+            if validate_url(&url).is_ok() {
+                let mut extractor = Command::new(tool("yt-dlp", app));
+                extractor.args(["--ignore-config", "--js-runtimes", "node", "--no-playlist", "--skip-download", "--print", "{\"channel\": %(channel,uploader)j, \"channel_id\": %(channel_id,uploader_id)j}", "--output-na-placeholder", "null", &url]);
+                if let Some(source) = bounded_json(extractor, 30, 16_000).await {
+                    let _ = sqlx::query(
+                        "UPDATE jobs SET channel=?,channel_id=?,details_checked=2 WHERE id=?",
+                    )
+                    .bind(source["channel"].as_str())
+                    .bind(source["channel_id"].as_str())
+                    .bind(id)
+                    .execute(db)
+                    .await;
+                    let _ = app.emit("job-state-changed", id);
+                }
+            }
+        }
+    }
 }
 
 async fn publish_verified(source: &Path, destination: &Path) -> std::io::Result<()> {
@@ -283,6 +380,8 @@ async fn analyze_media(
         title: v["title"].as_str().unwrap_or("Untitled media").to_string(),
         source: parsed.host_str().unwrap_or("").to_string(),
         duration_seconds: v["duration"].as_f64(),
+        channel: v["channel"].as_str().map(str::to_owned),
+        channel_id: v["channel_id"].as_str().map(str::to_owned),
         formats,
         recommended_format_id,
     };
@@ -303,18 +402,26 @@ async fn analyze_media(
 
 #[tauri::command]
 async fn list_jobs(state: State<'_, Arc<AppState>>) -> Result<Vec<Job>, String> {
-    sqlx::query_as::<_, Job>(
-        "SELECT id,title,state,path,error,created_at,attempt FROM jobs ORDER BY created_at DESC LIMIT 500",
-    )
-    .fetch_all(&state.db)
-    .await
-    .map_err(|e| e.to_string())
+    let mut jobs = sqlx::query_as::<_, Job>(
+        "SELECT id,title,state,path,error,created_at,attempt,channel,channel_id,playlist_name,playlist_url,details_json FROM jobs ORDER BY created_at DESC LIMIT 500",
+    ).fetch_all(&state.db).await.map_err(|e| e.to_string())?;
+    let transfers = state.transfers.lock().await;
+    for job in &mut jobs {
+        job.details = job
+            .details_json
+            .as_deref()
+            .and_then(|v| serde_json::from_str(v).ok());
+        job.transfer = transfers.get(&job.id).cloned();
+    }
+    Ok(jobs)
 }
 
 #[derive(serde::Serialize)]
 struct PlaylistItem {
     title: String,
     url: String,
+    playlist_name: String,
+    playlist_url: String,
 }
 
 #[tauri::command]
@@ -331,7 +438,9 @@ async fn analyze_playlist(url: String, app: tauri::AppHandle) -> Result<Vec<Play
             "501",
             "--skip-download",
             "--print",
-            "playlist:%(entries.:.{url,title,webpage_url})j",
+            "playlist:{\"title\": %(title)j, \"entries\": %(entries.:.{url,title,webpage_url})j}",
+            "--output-na-placeholder",
+            "null",
             parsed.as_str(),
         ])
         .kill_on_drop(true)
@@ -356,8 +465,12 @@ async fn analyze_playlist(url: String, app: tauri::AppHandle) -> Result<Vec<Play
         let _ = child.kill().await;
         return Err("Could not load this playlist. It may be unavailable or private.".into());
     }
-    let entries: Vec<serde_json::Value> =
+    let playlist: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|_| "Invalid playlist response")?;
+    let entries = playlist["entries"]
+        .as_array()
+        .ok_or("Invalid playlist entries")?;
+    let playlist_name = playlist["title"].as_str().unwrap_or("Playlist");
     if entries.len() > 500 {
         return Err("This playlist exceeds the current limit of 500 items".into());
     }
@@ -373,6 +486,8 @@ async fn analyze_playlist(url: String, app: tauri::AppHandle) -> Result<Vec<Play
                     .unwrap_or("Unavailable video")
                     .to_owned(),
                 url: url.to_owned(),
+                playlist_name: playlist_name.to_owned(),
+                playlist_url: parsed.as_str().to_owned(),
             })
         })
         .collect();
@@ -491,6 +606,8 @@ async fn reveal_file(
 async fn enqueue_download(
     analysis_id: Uuid,
     quality: String,
+    playlist_name: Option<String>,
+    playlist_url: Option<String>,
     app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<Job, String> {
@@ -517,11 +634,25 @@ async fn enqueue_download(
     .map_err(|e| e.to_string())?;
     let destination = PathBuf::from(&settings.destination);
     let format_json = serde_json::to_string(&selected).map_err(|e| e.to_string())?;
-    sqlx::query("INSERT INTO jobs(id,title,url,format_id,state,created_at,destination,format_json) VALUES(?,?,?,?,?,datetime('now'),?,?)")
+    let initial_details = MediaDetails {
+        media_type: Some(
+            if selected.video_codec.as_deref() == Some("none") {
+                "audio"
+            } else {
+                "video"
+            }
+            .into(),
+        ),
+        height: selected.height,
+        fps: selected.fps,
+        ..Default::default()
+    };
+    let details_json = serde_json::to_string(&initial_details).map_err(|e| e.to_string())?;
+    sqlx::query("INSERT INTO jobs(id,title,url,format_id,state,created_at,destination,format_json,channel,channel_id,playlist_name,playlist_url,details_json) VALUES(?,?,?,?,?,datetime('now'),?,?,?,?,?,?,?)")
       .bind(id.to_string()).bind(&info.title).bind(&url).bind(&format_id).bind("queued")
-      .bind(&settings.destination).bind(format_json).execute(&state.db).await.map_err(|e| e.to_string())?;
+      .bind(&settings.destination).bind(format_json).bind(&info.channel).bind(&info.channel_id).bind(playlist_name).bind(playlist_url).bind(details_json).execute(&state.db).await.map_err(|e| e.to_string())?;
     let job = sqlx::query_as::<_, Job>(
-        "SELECT id,title,state,path,error,created_at,attempt FROM jobs WHERE id=?",
+        "SELECT id,title,state,path,error,created_at,attempt,channel,channel_id,playlist_name,playlist_url,details_json FROM jobs WHERE id=?",
     )
     .bind(id.to_string())
     .fetch_one(&state.db)
@@ -559,7 +690,7 @@ async fn retry_job(
         return Err("This job is already being retried".into());
     }
     let job = sqlx::query_as::<_, Job>(
-        "SELECT id,title,state,path,error,created_at,attempt FROM jobs WHERE id=?",
+        "SELECT id,title,state,path,error,created_at,attempt,channel,channel_id,playlist_name,playlist_url,details_json FROM jobs WHERE id=?",
     )
     .bind(&id)
     .fetch_one(&state.db)
@@ -584,10 +715,11 @@ async fn set_state(
     let name = format!("{next:?}").to_lowercase();
     let query = match next {
         JobState::Downloading => "UPDATE jobs SET state=?,path=COALESCE(?,path),error=? WHERE id=? AND state='queued'",
-        JobState::Verifying => "UPDATE jobs SET state=?,path=COALESCE(?,path),error=? WHERE id=? AND state='downloading'",
+        JobState::Processing => "UPDATE jobs SET state=?,path=COALESCE(?,path),error=? WHERE id=? AND state='downloading'",
+        JobState::Verifying => "UPDATE jobs SET state=?,path=COALESCE(?,path),error=? WHERE id=? AND state IN ('downloading','processing')",
         JobState::Completed => "UPDATE jobs SET state=?,path=COALESCE(?,path),error=? WHERE id=? AND state='verifying'",
         JobState::Failed => "UPDATE jobs SET state=?,path=COALESCE(?,path),error=? WHERE id=? AND state IN ('downloading','processing','verifying')",
-        JobState::Canceled => "UPDATE jobs SET state=?,path=COALESCE(?,path),error=? WHERE id=? AND state IN ('queued','downloading')",
+        JobState::Canceled => "UPDATE jobs SET state=?,path=COALESCE(?,path),error=? WHERE id=? AND state IN ('queued','downloading','processing')",
         _ => return false,
     };
     let updated = sqlx::query(query)
@@ -598,6 +730,9 @@ async fn set_state(
         .execute(&state.db)
         .await;
     if matches!(updated, Ok(ref result) if result.rows_affected() == 1) {
+        if !matches!(next, JobState::Downloading) {
+            state.transfers.lock().await.remove(&id.to_string());
+        }
         let _ = app.emit("job-state-changed", id.to_string());
         true
     } else {
@@ -713,7 +848,8 @@ async fn run_download(
         "--continue",
         "--newline",
         "--progress-template",
-        "download:%(progress.downloaded_bytes)s/%(progress.total_bytes)s",
+        "download:download:{\"done\": %(progress.downloaded_bytes)j, \"total\": %(progress.total_bytes)j, \"estimate\": %(progress.total_bytes_estimate)j, \"speed\": %(progress.speed)j, \"vcodec\": %(info.vcodec)j}",
+        "--output-na-placeholder", "null",
         "-f",
         &selection,
     ]);
@@ -767,6 +903,7 @@ async fn run_download(
     let stdout = child.stdout.take();
     if let Some(mut stdout) = stdout {
         let app_progress = app.clone();
+        let state_progress = state.clone();
         tokio::spawn(async move {
             let mut chunk = [0_u8; 1024];
             let mut line = Vec::with_capacity(128);
@@ -778,22 +915,31 @@ async fn run_download(
                 }
                 for byte in &chunk[..count] {
                     if *byte == b'\n' {
+                        if !overflow && line.starts_with(b"[Merger]") {
+                            set_state(
+                                id,
+                                JobState::Processing,
+                                &app_progress,
+                                &state_progress,
+                                None,
+                                None,
+                            )
+                            .await;
+                        }
                         if !overflow && last_emit.elapsed() >= std::time::Duration::from_millis(250)
                         {
                             if let Ok(text) = std::str::from_utf8(&line) {
-                                if let Some(data) = text.strip_prefix("download:") {
-                                    let mut parts = data.trim().split('/');
-                                    let done =
-                                        parts.next().and_then(|value| value.parse::<u64>().ok());
-                                    let total =
-                                        parts.next().and_then(|value| value.parse::<u64>().ok());
-                                    if let Some(done) = done {
-                                        let _ = app_progress.emit(
-                                            "job-progress",
-                                            serde_json::json!({"id":id,"done":done,"total":total}),
-                                        );
-                                        last_emit = tokio::time::Instant::now();
-                                    }
+                                if let Some(progress) = media_details::parse_progress(text) {
+                                    state_progress
+                                        .transfers
+                                        .lock()
+                                        .await
+                                        .insert(id.to_string(), progress.clone());
+                                    let mut event =
+                                        serde_json::to_value(progress).unwrap_or_default();
+                                    event["id"] = serde_json::json!(id);
+                                    let _ = app_progress.emit("job-progress", event);
+                                    last_emit = tokio::time::Instant::now();
                                 }
                             }
                         }
@@ -1018,6 +1164,7 @@ async fn run_download(
     }
     match publish_verified(&source, &final_path).await {
         Ok(()) => {
+            fill_file_details(&state.db, &app, &id.to_string(), &final_path, false).await;
             let _ = tokio::fs::remove_file(&source).await;
             let _ = tokio::fs::remove_dir_all(&staging).await;
             set_state(
@@ -1106,8 +1253,15 @@ pub fn run() {
           sqlx::query("UPDATE jobs SET state='interrupted' WHERE state='queued' AND (format_json IS NULL OR destination IS NULL)").execute(&db).await?;
           Ok::<_, Box<dyn std::error::Error>>(db)
         })?;
-        let state = Arc::new(AppState { db: db.clone(), data_dir: data, analyses: Mutex::new(HashMap::new()), processes: Mutex::new(HashMap::new()), slots: Semaphore::new(2) });
+        let state = Arc::new(AppState { db: db.clone(), data_dir: data, analyses: Mutex::new(HashMap::new()), processes: Mutex::new(HashMap::new()), slots: Semaphore::new(2), transfers: Mutex::new(HashMap::new()) });
         app.manage(state.clone());
+        let details_db = db.clone();
+        let details_app = app.handle().clone();
+        tauri::async_runtime::spawn(async move {
+            let old = sqlx::query_as::<_, (String, String)>("SELECT id,path FROM jobs WHERE state='completed' AND path IS NOT NULL AND (details_checked=0 OR (channel IS NULL AND details_checked=1))")
+                .fetch_all(&details_db).await.unwrap_or_default();
+            for (id,path) in old { fill_file_details(&details_db, &details_app, &id, Path::new(&path), true).await; }
+        });
         let handle = app.handle().clone();
         tauri::async_runtime::spawn(async move {
             let pending = sqlx::query_as::<_, (String, String, String, String, i64)>(
