@@ -36,6 +36,7 @@ const settingsSchema = z.object({
   destination: z.string(),
   concurrency: z.number().int().min(1).max(5),
   theme: z.enum(['dark', 'light']),
+  quality: z.string(),
 });
 const progressSchema = z.object({ id: z.string().uuid(), done: z.number().nonnegative(), total: z.number().nonnegative().nullable() });
 
@@ -51,8 +52,9 @@ export const mediaClient = {
   listJobs: async () => z.array(jobSchema).parse(await invoke('list_jobs')),
   getSettings: async () => settingsSchema.parse(await invoke('get_settings')),
   pickDestination: async () => z.string().nullable().parse(await invoke('pick_destination')),
-  updateTheme: async (theme: Preferences['theme']) => settingsSchema.parse(await invoke('update_theme', { theme })),
-  enqueue: async (analysisId: string, formatId: string, authorized: boolean) => jobSchema.parse(await invoke('enqueue_download', { analysisId, formatId, authorized })),
+  updateQuality: async (quality: string) => settingsSchema.parse(await invoke('update_quality', { quality })),
+  playlist: async (url: string) => z.array(z.object({ title: z.string(), url: z.string() })).parse(await invoke('analyze_playlist', { url })),
+  enqueue: async (analysisId: string, quality: string) => jobSchema.parse(await invoke('enqueue_download', { analysisId, quality })),
   cancel: async (id: string) => invoke<void>('cancel_job', { id }),
   retry: async (id: string) => jobSchema.parse(await invoke('retry_job', { id })),
   open: async (id: string) => invoke<void>('open_file', { id }),
