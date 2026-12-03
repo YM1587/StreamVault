@@ -73,14 +73,23 @@ class MigrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "preferences.db"
             with sqlite3.connect(database) as connection:
-                for migration in MIGRATIONS[:-1]:
+                for migration in MIGRATIONS:
+                    if migration.name == "20261203000000_quality.sql": break
                     connection.executescript(migration.read_text())
                 connection.execute("INSERT INTO preferences VALUES(1, '/saved', 2, 'light')")
-                connection.executescript(MIGRATIONS[-1].read_text())
+                connection.executescript((ROOT / "migrations/20261203000000_quality.sql").read_text())
                 self.assertEqual(connection.execute("SELECT destination,theme,quality FROM preferences").fetchone(), ("/saved", "dark", "best"))
                 connection.execute("UPDATE preferences SET quality='1080'")
             with sqlite3.connect(database) as connection:
                 self.assertEqual(connection.execute("SELECT quality FROM preferences").fetchone()[0], "1080")
+
+    def test_media_details_upgrade_preserves_downloads(self):
+        with sqlite3.connect(":memory:") as connection:
+            for migration in MIGRATIONS[:-1]:
+                connection.executescript(migration.read_text())
+            connection.execute("INSERT INTO jobs(id,title,url,format_id,state,created_at,path) VALUES('old','Saved','https://example.com/video','137','completed','2026-12-03','/saved/video.mp4')")
+            connection.executescript(MIGRATIONS[-1].read_text())
+            self.assertEqual(connection.execute("SELECT title,path,details_checked,channel,playlist_url FROM jobs").fetchone(), ('Saved','/saved/video.mp4',0,None,None))
 
     def test_history_removal_keeps_downloaded_media(self):
         with tempfile.TemporaryDirectory() as directory:
