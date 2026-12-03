@@ -104,6 +104,10 @@ pub struct MediaInfo {
     pub analysis_id: Uuid,
     pub title: String,
     pub source: String,
+    #[serde(default)]
+    pub channel: Option<String>,
+    #[serde(default)]
+    pub channel_id: Option<String>,
     pub duration_seconds: Option<f64>,
     pub formats: Vec<MediaFormat>,
     pub recommended_format_id: Option<String>,
