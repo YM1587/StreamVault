@@ -1,5 +1,15 @@
 # Development
 
+Debug builds prefer a project-local `.tools/yt-dlp` executable, falling back to
+`yt-dlp` on PATH. This ignored directory is for locally installed, checksum-verified
+official binaries, not source control. The Linux workstation was verified with
+the standalone `yt-dlp_linux` release 2026.11.23, installed as `.tools/yt-dlp`;
+the Python zip executable from that release requires Python 3.11 or newer.
+Analysis and downloads enable the Node.js runtime (`--js-runtimes node`), so Node
+must be available on PATH. FFmpeg and FFprobe still resolve from PATH in debug
+builds. Release packaging must provide a supported JavaScript runtime as well as
+the media sidecars before YouTube support can be considered verified.
+
 ## Linux
 Install the official Tauri 2 prerequisites for your distribution, including GTK3, WebKitGTK 4.1, AppIndicator, librsvg, patchelf and build tools. On Ubuntu 22.04, the current workstation lacks the GTK3 and WebKitGTK 4.1 development pkg-config files. Then run `npm ci`, `cargo test --workspace --locked`, and `npm run tauri dev`. Development also expects yt-dlp, FFmpeg and FFprobe on PATH.
 
