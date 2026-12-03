@@ -140,10 +140,81 @@ impl JobState {
     }
 }
 
+pub fn valid_quality(quality: &str) -> bool {
+    matches!(
+        quality,
+        "best"
+            | "4320"
+            | "2160"
+            | "1440"
+            | "1080"
+            | "720"
+            | "480"
+            | "360"
+            | "240"
+            | "144"
+            | "audio"
+    )
+}
+
+pub fn select_quality<'a>(formats: &'a [MediaFormat], quality: &str) -> Option<&'a MediaFormat> {
+    if !valid_quality(quality) {
+        return None;
+    }
+    let audio = || {
+        formats
+            .iter()
+            .filter(|f| {
+                f.video_codec.as_deref() == Some("none")
+                    && f.audio_codec.as_deref().is_some_and(|c| c != "none")
+            })
+            .max_by(|a, b| {
+                a.bitrate_kbps
+                    .unwrap_or(0.)
+                    .total_cmp(&b.bitrate_kbps.unwrap_or(0.))
+            })
+    };
+    if quality == "audio" {
+        return audio();
+    }
+    let cap = quality.parse::<u32>().ok();
+    select_best(formats, cap)
+        .or_else(|| {
+            // If a source has no version below the saved cap, use its lowest native
+            // resolution. Never claim to upscale or transcode a missing resolution.
+            let lowest = formats
+                .iter()
+                .filter(|f| !matches!(f.video_codec.as_deref(), Some("none" | "images")))
+                .filter_map(|f| f.height)
+                .min();
+            lowest.and_then(|height| select_best(formats, Some(height)))
+        })
+        .or_else(|| {
+            // Direct media links may offer a single stream without dimensions.
+            // Preserve that native stream; FFprobe verifies the downloaded file.
+            formats
+                .iter()
+                .filter(|f| {
+                    f.height.is_none()
+                        && !matches!(f.video_codec.as_deref(), Some("none" | "images"))
+                })
+                .max_by(|a, b| {
+                    a.bitrate_kbps
+                        .unwrap_or(0.)
+                        .total_cmp(&b.bitrate_kbps.unwrap_or(0.))
+                })
+        })
+        .or_else(audio)
+}
+
 pub fn select_best(formats: &[MediaFormat], cap: Option<u32>) -> Option<&MediaFormat> {
     formats
         .iter()
-        .filter(|f| f.height.is_some_and(|h| cap.is_none_or(|c| h <= c)))
+        .filter(|f| {
+            f.video_codec.as_deref() != Some("none")
+                && f.video_codec.as_deref() != Some("images")
+                && f.height.is_some_and(|h| cap.is_none_or(|c| h <= c))
+        })
         .max_by(|a, b| {
             a.height
                 .cmp(&b.height)
@@ -225,7 +296,7 @@ mod tests {
     }
     #[test]
     fn caps_native_quality() {
-        let mk = |h| MediaFormat {
+        let mk = |h: u32| MediaFormat {
             id: h.to_string(),
             width: None,
             height: Some(h),
@@ -241,6 +312,29 @@ mod tests {
         let f = [mk(1080), mk(2160)];
         assert_eq!(select_best(&f, Some(1080)).unwrap().height, Some(1080));
         assert_eq!(select_best(&f, None).unwrap().height, Some(2160));
+        assert_eq!(select_quality(&f, "best").unwrap().height, Some(2160));
+        assert_eq!(select_quality(&f, "1440").unwrap().height, Some(1080));
+        assert_eq!(select_quality(&f, "720").unwrap().height, Some(1080));
+        assert!(select_quality(&f, "invalid").is_none());
+        assert!(select_quality(&f, "audio").is_none());
+        let mut direct = mk(1080);
+        direct.height = None;
+        assert_eq!(select_quality(&[direct], "best").unwrap().id, "1080");
+        let mut storyboard = mk(144);
+        storyboard.video_codec = Some("images".into());
+        let mut audio = mk(0);
+        audio.height = None;
+        audio.video_codec = Some("none".into());
+        audio.audio_codec = Some("opus".into());
+        let mixed = [storyboard, audio, mk(1080)];
+        assert_eq!(select_quality(&mixed, "144").unwrap().height, Some(1080));
+        assert_eq!(
+            select_quality(&mixed, "audio")
+                .unwrap()
+                .audio_codec
+                .as_deref(),
+            Some("opus")
+        );
     }
     #[test]
     fn ranks_reported_hdr_and_bitrate_without_upscaling() {
