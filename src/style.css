@@ -122,3 +122,13 @@ button[aria-pressed=true]{background:var(--acbg)}
 .destination-choice{display:flex;align-items:center;gap:7px;max-width:220px}.destination-choice span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .batch-status{display:flex;align-items:center;flex-wrap:wrap;gap:12px;background:var(--surf);border:1px solid var(--bd);border-radius:6px;padding:10px 12px;margin-bottom:14px}.batch-status details{flex-basis:100%;overflow-wrap:anywhere}.batch-status button{margin-left:auto}.batch-status p{color:var(--err)}
 .side .collapse-control{margin-top:auto}
+
+.media-download-row{display:grid;grid-template-columns:minmax(200px,1fr) minmax(250px,330px) 32px;align-items:center;gap:14px;padding:9px 16px;min-width:640px}
+.media-download-row .row-media{min-width:0}.media-download-row .row-media small{display:block;margin-top:3px;font-size:11px}
+.file-details,.channel-name{display:block;font-size:11px;color:var(--tx2);margin-top:5px}.channel-name{color:var(--mut)}
+.transfer-details{min-width:0;font-size:11px}.transfer-numbers{display:flex;flex-wrap:wrap;gap:6px 12px;justify-content:space-between;font-family:"JetBrains Mono",monospace}.transfer-numbers strong{font-weight:500;color:var(--act)}
+.transfer-phase{display:block;font-size:10px;color:var(--mut);margin:4px 0}.transfer-details .progress-track{margin-top:5px}
+.progress-track.indeterminate span{opacity:.5}.library-transfer{padding:0 10px 10px}.library-card .file-details,.library-card .channel-name{white-space:normal;overflow-wrap:anywhere;line-height:1.5}
+.library-card .library-actions .action-wrap{margin-left:auto}.collection-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px;padding:16px 20px}.collection-card{display:flex;flex-direction:column;align-items:flex-start;gap:10px;text-align:left;padding:20px;background:var(--surf)}.collection-card span{font-size:11px;color:var(--mut)}
+.library-tools .back-group{display:inline-flex;gap:8px;align-items:center;width:auto;height:auto;border:0;padding:4px}.settings-tabs{padding:0;margin-bottom:20px}.recent-list{overflow-x:auto}
+@media(max-width:700px){.media-download-row{grid-template-columns:minmax(160px,1fr) 240px 28px;min-width:520px;gap:8px;padding:8px}.library-grid{grid-template-columns:repeat(auto-fill,minmax(240px,1fr))}}
