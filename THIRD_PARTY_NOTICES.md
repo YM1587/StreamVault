@@ -1,6 +1,6 @@
 # Bundled font notices
 
-The desktop frontend bundles the Latin subsets of Instrument Serif and Inter from the supplied design reference. Their original notices and license text follow.
+The desktop frontend bundles the Latin subsets of Instrument Serif, Inter, and JetBrains Mono from the supplied design reference. Their original notices and license text follow.
 
 Some of the files packed into this page (the "__bundler/manifest" data in this file, unpacked by the page’s script when it opens) are font files downloaded unchanged from Google Fonts (fonts.gstatic.com) when the page was saved. Google Fonts serves each family in pieces, one file per range of characters, so these may not be complete families. Each family’s license follows and still applies to its files. If you pass this file on, keep this comment in it.
 
