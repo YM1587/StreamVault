@@ -1,0 +1,3 @@
+[build]
+# Keep desktop development builds within this workstation's available memory.
+jobs = 1
