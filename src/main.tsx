@@ -1,34 +1,104 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { mediaClient, type Job, type MediaInfo, type Preferences } from './services/mediaClient';
-import { Activity, Download, Folder, History, LayoutDashboard, List, Settings, ShieldCheck } from 'lucide-react';
+import { mediaClient, type Job, type Preferences } from './services/mediaClient';
+import { queueLinks, type BatchProgress } from './services/downloadBatch';
+import { Activity, Clipboard, Download, Folder, History, Info, LayoutDashboard, List, PanelLeft, Settings, ShieldCheck, X, Clapperboard, Files } from 'lucide-react';
+import { RecentActivity, WorkViews, type WorkPage } from './components/WorkViews';
+import { AboutView, DiagnosticsView, SettingsView, UnavailablePage } from './components/SupplementalViews';
+import { QualitySelect } from './components/QualitySelect';
 import './style.css';
 
-type Page = 'Overview'|'Downloads'|'Queue'|'Media Library'|'History'|'Settings'|'Diagnostics';
-const nav: [Page,React.ComponentType<{size?:number}>][] = [['Overview',LayoutDashboard],['Downloads',Download],['Queue',List],['Media Library',Folder],['History',History],['Settings',Settings],['Diagnostics',Activity]];
+type Page = 'Overview'|'Downloads'|'Queue'|'Playlists'|'Media Library'|'History'|'Converter'|'Settings'|'Diagnostics'|'About';
+const nav: [Page,React.ComponentType<{size?:number}>][] = [['Overview',LayoutDashboard],['Downloads',Download],['Queue',List],['Playlists',Files],['Media Library',Folder],['History',History],['Converter',Clapperboard],['Settings',Settings],['Diagnostics',Activity],['About',Info]];
 function App(){
  const [preferences,setPreferences]=useState<Preferences|null>(null);
  const [progress,setProgress]=useState<Record<string,{done:number;total:number|null}>>({});
- const [page,setPage]=useState<Page>('Overview'),[url,setUrl]=useState(''),[media,setMedia]=useState<MediaInfo|null>(null),[format,setFormat]=useState(''),[jobs,setJobs]=useState<Job[]>([]),[health,setHealth]=useState<Record<string,string>>({}),[busy,setBusy]=useState(false),[error,setError]=useState(''),[authorized,setAuthorized]=useState(false);
+ const [collapsed,setCollapsed]=useState(false);
+ const [page,setPage]=useState<Page>('Overview');
+ const [url,setUrl]=useState('');
+ const [jobs,setJobs]=useState<Job[]>([]);
+ const [health,setHealth]=useState<Record<string,string>>({});
+ const [busy,setBusy]=useState(false);
+ const [saving,setSaving]=useState(false);
+ const [error,setError]=useState('');
+ const [batch,setBatch]=useState<BatchProgress|null>(null);
+ const stopBatch=useRef(false);
+ const inFlight=useRef(false);
+ const inDesktop='__TAURI_INTERNALS__' in window;
  const refresh=()=>mediaClient.listJobs().then(setJobs).catch(e=>setError(String(e)));
- useEffect(()=>{refresh();mediaClient.engineStatus().then(setHealth).catch(e=>setError(String(e)));mediaClient.getSettings().then(setPreferences).catch(e=>setError(String(e)));let mounted=true;let unsubscribe:(()=>void)|undefined;mediaClient.subscribe(refresh,event=>setProgress(p=>({...p,[event.id]:{done:event.done,total:event.total}}))).then(stop=>{if(mounted)unsubscribe=stop;else stop()}).catch(e=>setError(String(e)));return()=>{mounted=false;unsubscribe?.()}},[]);
- useEffect(()=>{document.documentElement.dataset.theme=preferences?.theme||'dark'},[preferences?.theme]);
- const analyze=async()=>{setBusy(true);setError('');setMedia(null);try{const m=await mediaClient.analyze(url);if(m.formats.length===0){throw new Error('This source returned no downloadable formats. Try another authorized link.')}setMedia(m);setFormat(m.recommended_format_id||m.formats[0]?.id||'')}catch(e){setError(String(e))}finally{setBusy(false)}};
- const enqueue=async()=>{if(!media)return;setBusy(true);setError('');try{await mediaClient.enqueue(media.analysis_id,format,authorized);await refresh();setPage('Downloads')}catch(e){setError(String(e))}finally{setBusy(false)}};
- const pickDestination=async()=>{try{const chosen=await mediaClient.pickDestination();if(chosen){setPreferences(p=>p?{...p,destination:chosen}:null)}}catch(e){setError(String(e))}};
- const changeTheme=async(theme:'dark'|'light')=>{try{setPreferences(await mediaClient.updateTheme(theme))}catch(e){setError(String(e))}};
+ useEffect(()=>{
+   document.documentElement.dataset.theme='dark';
+   if(!inDesktop)return;
+   refresh();
+   mediaClient.engineStatus().then(setHealth).catch(e=>setError(String(e)));
+   mediaClient.getSettings().then(setPreferences).catch(e=>setError(String(e)));
+   let mounted=true;let unsubscribe:(()=>void)|undefined;
+   mediaClient.subscribe(refresh,event=>setProgress(p=>({...p,[event.id]:{done:event.done,total:event.total}}))).then(stop=>{if(mounted)unsubscribe=stop;else stop()}).catch(e=>setError(String(e)));
+   return()=>{mounted=false;unsubscribe?.()};
+ },[]);
+ useEffect(()=>{const onKey=(event:KeyboardEvent)=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='b'){event.preventDefault();setCollapsed(value=>!value)}};window.addEventListener('keydown',onKey);return()=>window.removeEventListener('keydown',onKey)},[]);
+ const changeQuality=async(quality:string)=>{
+   setSaving(true);setError('');
+   try{setPreferences(await mediaClient.updateQuality(quality))}catch(e){setError(String(e))}finally{setSaving(false)}
+ };
+ const startDownload=async()=>{
+   if(inFlight.current||!preferences)return;
+   inFlight.current=true;setBusy(true);setError('');setBatch(null);stopBatch.current=false;
+   const source=url.trim();const quality=preferences.quality;
+   try{
+     const parsed=new URL(source);
+     const playlist=page==='Playlists'||parsed.searchParams.has('list')||parsed.pathname.includes('/playlist');
+     const items=playlist?await mediaClient.playlist(source):[{title:source,url:source}];
+     if(stopBatch.current)return;
+     setBatch({total:items.length,processed:0,queued:0,failures:[]});
+     await queueLinks(items,quality,setBatch,()=>stopBatch.current);
+     await refresh();
+   }catch(e){setError(String(e))}finally{setBusy(false);inFlight.current=false}
+ };
+ const pickDestination=async()=>{try{const chosen=await mediaClient.pickDestination();if(chosen)setPreferences(p=>p?{...p,destination:chosen}:null)}catch(e){setError(String(e))}};
  const removeRecord=async(id:string)=>{if(!window.confirm('Remove this history record? The downloaded file will stay on your computer.'))return;try{await mediaClient.removeHistory(id);await refresh()}catch(e){setError(String(e))}};
  const retry=async(id:string)=>{try{await mediaClient.retry(id);await refresh()}catch(e){setError(String(e))}};
  const cancel=async(id:string)=>{try{await mediaClient.cancel(id);await refresh()}catch(e){setError(String(e))}};
  const runHealth=async()=>{try{setHealth(await mediaClient.engineStatus())}catch(e){setError(String(e))}};
  const fileAction=async(command:'open_file'|'reveal_file',id:string)=>{try{await (command==='open_file'?mediaClient.open(id):mediaClient.reveal(id))}catch(e){setError(String(e))}};
  const active=jobs.filter(j=>['queued','downloading','processing','verifying'].includes(j.state)).length;
- return <div className="app"><aside className="side"><div className="brand"><span className="mark">▣</span><span>StreamVault</span></div><div className="group">WORKSPACE</div>{nav.map(([name,Icon])=><button key={name} className={'nav '+(page===name?'on':'')} onClick={()=>setPage(name)}><Icon size={16}/>{name}{name==='Downloads'&&active>0&&<span className="count">{active}</span>}</button>)}<div className="sidefoot"><ShieldCheck size={15}/>{health['yt-dlp']&&health['yt-dlp']!=='Unavailable'?'Engine available':'Engine needs setup'}</div></aside><div className="main"><header><span>StreamVault <b>/ {page}</b></span><span className="header-status">{health.os||'Checking platform'} · v{health.version||'…'}</span></header><section className="content">{error&&<div className="alert" role="alert">{error}<button onClick={()=>setError('')}>Dismiss</button></div>}
- {page==='Overview'&&<><div className="eyebrow">WORKSPACE</div><h1>Overview<span className="serif">.</span></h1><p className="sub">Paste a link to media you own or are authorized to save.</p><div className="stats"><div className="stat"><strong>{active}</strong><small>ACTIVE DOWNLOADS</small></div><div className="stat"><strong>{jobs.filter(j=>j.state==='completed').length}</strong><small>IN LIBRARY</small></div><div className="stat"><strong>{health['yt-dlp']&&health['yt-dlp']!=='Unavailable'?'Ready':'Unavailable'}</strong><small>MEDIA ENGINE</small></div></div><div className="card"><div className="cardhead"><h2>New Download</h2><span className="pill">AUTHORIZED MEDIA</span></div><div className="body"><label htmlFor="url">Media URL</label><div className="row"><input id="url" value={url} onChange={e=>setUrl(e.target.value)} placeholder="Paste an authorized media URL"/><button className="primary" onClick={analyze} disabled={busy||!url.trim()}>{busy?'Analyzing…':'Analyze'}</button></div>{media&&<><div className="result"><div className="cover">▶</div><div><h3>{media.title}</h3><p>{media.source} · {media.duration_seconds?`${Math.round(media.duration_seconds)} sec`:'Duration unknown'}</p></div></div><div className="fields"><div><label htmlFor="quality">Available format</label><select id="quality" value={format} onChange={e=>setFormat(e.target.value)}>{media.formats.map(f=><option key={f.id} value={f.id}>{f.height?`${f.height}p`:'Audio'} · {f.container||'unknown'} · {f.video_codec||'unknown codec'}{f.dynamic_range&&f.dynamic_range!=='SDR'?` · ${f.dynamic_range}`:''}{f.bitrate_kbps?` · ≈${Math.round(f.bitrate_kbps)} kb/s`:''}{f.estimated_bytes?` · ${f.size_basis==='source_reported'?'Reported':'Est.'} ${(f.estimated_bytes/1048576).toFixed(1)} MB`:''}</option>)}</select></div><div><label>Destination</label><div className="row"><div className="destination">{preferences?.destination||'Loading destination…'}</div><button onClick={pickDestination}>Browse</button></div></div></div><label className="check"><input type="checkbox" checked={authorized} onChange={e=>setAuthorized(e.target.checked)}/> I am authorized to save this media</label><button className="primary" onClick={enqueue} disabled={busy||!authorized||!format}>Add to Queue</button></>}</div></div><div className="sectiontitle"><h2>Recent activity</h2><button onClick={()=>setPage('Downloads')}>View all →</button></div><JobList onRemove={removeRecord} onRetry={retry} onOpen={id=>fileAction('open_file',id)} onReveal={id=>fileAction('reveal_file',id)} progress={progress} jobs={jobs.slice(0,5)} onCancel={cancel}/></>}
- {(page==='Downloads'||page==='Queue'||page==='Media Library'||page==='History')&&<><div className="eyebrow">LIBRARY</div><h1>{page}<span className="serif">.</span></h1><p className="sub">{page==='Queue'?'Current and waiting jobs':page==='Media Library'?'Verified local media':'Download records and status'}</p><JobList onRemove={removeRecord} onRetry={retry} onOpen={id=>fileAction('open_file',id)} onReveal={id=>fileAction('reveal_file',id)} progress={progress} jobs={jobs.filter(j=>page==='Queue'?['queued','downloading','processing','verifying'].includes(j.state):page==='Media Library'?j.state==='completed':true)} onCancel={cancel}/></>}
- {page==='Diagnostics'&&<><div className="eyebrow">SYSTEM</div><h1>Diagnostics<span className="serif">.</span></h1><div className="card body">{Object.entries(health).map(([k,v])=><div className="kv" key={k}><span>{k}</span><code>{v}</code></div>)}<button onClick={runHealth}>Run health checks</button></div></>}
- {page==='Settings'&&<><div className="eyebrow">PREFERENCES</div><h1>Settings<span className="serif">.</span></h1><div className="card body"><h2>Downloads</h2><p>Default destination</p><div className="row"><div className="destination">{preferences?.destination||'Loading destination…'}</div><button onClick={pickDestination}>Browse</button></div><p>Concurrent downloads: {preferences?.concurrency||'…'}</p><h2>Appearance</h2><p>Choose a theme</p><div className="row"><button aria-pressed={preferences?.theme==='dark'} onClick={()=>changeTheme('dark')}>Dark</button><button aria-pressed={preferences?.theme==='light'} onClick={()=>changeTheme('light')}>Light</button></div></div></>}
- </section></div></div>
+ const actions={onRemove:removeRecord,onRetry:retry,onOpen:(id:string)=>fileAction('open_file',id),onReveal:(id:string)=>fileAction('reveal_file',id),onCancel:cancel,progress};
+ const art=(i:number)=>{const colors=[['#0f6258','#d7aa46'],['#193353','#ec9a6b'],['#192b32','#e6dfb7'],['#824335','#e8c597'],['#1a5f57','#97d8b8'],['#232845','#d7a833']];const [a,b]=colors[i%colors.length];const patterns=[`repeating-radial-gradient(circle at 50% 50%, ${a} 0 4px, ${b} 5px 8px, ${a} 9px 12px)`,`repeating-linear-gradient(0deg, ${a} 0 9px, ${b} 9px 18px)`,`conic-gradient(${a} 25%, ${b} 0 50%, ${a} 0 75%, ${b} 0) 0 0 / 28px 28px`,`radial-gradient(circle at 55% 43%, ${b} 0 25%, transparent 26%), linear-gradient(135deg, ${a}, #101b22)`,`linear-gradient(145deg, transparent 0 50%, ${b} 51% 72%, transparent 73%), linear-gradient(35deg, ${a}, #14212e)`,`repeating-linear-gradient(120deg, ${a} 0 12px, ${b} 12px 18px, #161f31 18px 30px)`];return patterns[i%patterns.length]}; return <div className="app">
+   <div className="wall" aria-hidden="true"><div className="wallgrid">{Array.from({length:180},(_,i)=><span key={i} style={{background:art(i),gridRow:i%8===0?'span 2':undefined}}/>)}</div></div>
+   <aside className={'side glass'+(collapsed?' collapsed':'')}>
+     <div className="group">WORKSPACE</div>
+     {nav.map(([name,Icon])=><React.Fragment key={name}>{(name==='Media Library'||name==='Converter'||name==='Settings')&&<div className="group">{name==='Settings'?'SYSTEM':name==='Converter'?'TOOLS':'LIBRARY'}</div>}<button className={'nav '+(page===name?'on':'')} onClick={()=>setPage(name)}><Icon size={16}/><span className="nav-label-text">{name}</span>{name==='Downloads'&&active>0&&<span className="count">{active}</span>}</button></React.Fragment>)}
+     <button className="nav collapse-control" onClick={()=>setCollapsed(!collapsed)} aria-label={collapsed?'Expand sidebar':'Collapse sidebar'}><PanelLeft size={16}/><span>Collapse</span></button>
+   </aside>
+   <div className="main"><header className="titlebar glass"><span className="titlebrand"><span className="mark"><Download size={15}/></span><strong>StreamVault</strong><span className="slash">/</span><b>{page}</b></span></header>
+   <section className="content">
+     {!inDesktop&&<div className="preview-note">Open the desktop app to download.</div>}
+     {error&&<div className="alert" role="alert">{error}<button onClick={()=>setError('')}>Dismiss</button></div>}
+     {(busy||batch)&&<div className="batch-status" role="status">
+       <span>{busy?(batch?`Adding ${batch.processed} of ${batch.total}…`:'Reading link…'):`${batch?.queued} added${batch&&batch.processed<batch.total?' · stopped':''}`}</span>
+       {busy&&<button onClick={()=>{stopBatch.current=true}}>Stop adding</button>}
+       {!busy&&<button onClick={()=>setBatch(null)} aria-label="Dismiss download summary"><X size={14}/></button>}
+       {!!batch?.failures.length&&<details><summary>{batch.failures.length} could not be added</summary>{batch.failures.map((failure,index)=><p key={index}>{failure.title}: {failure.error}</p>)}</details>}
+     </div>}
+     {(page==='Overview'||page==='Playlists')&&<>
+       <div className="simple-heading"><h1>{page==='Playlists'?'Playlists':'Download a video'}</h1></div>
+       <div className="card download-composer"><div className="body">
+         <div className="row url-row"><input id="url" aria-label={page==='Playlists'?'Playlist link':'Video or playlist link'} value={url} onChange={e=>setUrl(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&inDesktop&&!busy&&!saving&&url.trim())void startDownload()}} placeholder={page==='Playlists'?'Paste a playlist link':'Paste a video or playlist link'}/>
+           <button onClick={async()=>{try{setUrl(await navigator.clipboard.readText())}catch{setError('Paste the link into the field.')}}}><Clipboard size={15}/> Paste</button>
+           <button className="icon-button" onClick={()=>setUrl('')} disabled={!url} aria-label="Clear link"><X size={15}/></button>
+           <button className="primary" onClick={startDownload} disabled={!inDesktop||!preferences||busy||saving||!url.trim()}>{busy?'Adding…':page==='Playlists'?'Download playlist':'Download'}</button>
+         </div>
+         <div className="download-defaults"><QualitySelect value={preferences?.quality||'best'} onChange={changeQuality} disabled={!inDesktop||!preferences||busy||saving}/><button className="destination-choice" onClick={pickDestination} disabled={!inDesktop||busy} title={preferences?.destination}><Folder size={14}/><span>{preferences?.destination?.split(/[\\/]/).filter(Boolean).pop()||'Save folder'}</span></button><span className="muted">{saving?'Saving…':'Remembered for next time'}</span></div>
+       </div></div>
+       <div className="sectiontitle"><h2>Recent downloads</h2><button onClick={()=>setPage('Downloads')}>View all →</button></div><RecentActivity jobs={jobs.slice(0,6)} actions={actions}/>
+     </>}
+     {(['Downloads','Queue','Media Library','History'] as Page[]).includes(page)&&<WorkViews page={page as WorkPage} jobs={jobs} actions={actions} onNew={()=>{setPage('Overview');requestAnimationFrame(()=>document.getElementById('url')?.focus())}}/>}
+     {page==='Converter'&&<UnavailablePage kind="Converter"/>}
+     {page==='Diagnostics'&&<DiagnosticsView health={health} error={error} onRun={runHealth} desktop={inDesktop}/>}
+     {page==='Settings'&&<SettingsView preferences={preferences} onQuality={changeQuality} onPickDestination={pickDestination} desktop={inDesktop} busy={busy||saving}/>}
+     {page==='About'&&<AboutView version={health.version} onDiagnostics={()=>setPage('Diagnostics')}/>}
+   </section></div>
+   <footer className="statusbar glass"><span><ShieldCheck size={13}/>{health['yt-dlp']&&health['yt-dlp']!=='Unavailable'?'Engine ready':'Engine unavailable'}</span><span className="mono">{active} active</span></footer>
+ </div>
 }
-function JobList({jobs,onCancel,onRetry,onRemove,onOpen,onReveal,progress}:{jobs:Job[];onCancel:(id:string)=>void;onRetry:(id:string)=>void;onRemove:(id:string)=>void;onOpen:(id:string)=>void;onReveal:(id:string)=>void;progress:Record<string,{done:number;total:number|null}>}){return <div className="card jobs">{jobs.length===0?<div className="empty">No downloads yet. Analyze a link to get started.</div>:jobs.map(j=><div className="job" key={j.id}><div className="cover small">▶</div><div className="jobtext"><strong>{j.title}</strong><small>{j.path||j.error||(progress[j.id]?`${(progress[j.id].done/1048576).toFixed(1)} MB${progress[j.id].total?` / ${(progress[j.id].total/1048576).toFixed(1)} MB`: ''}`:new Date(j.created_at+'Z').toLocaleString())}</small>{progress[j.id]?.total&&<progress value={progress[j.id].done} max={progress[j.id].total||1} aria-label="Download progress"/>}</div><span className={'state '+j.state}>{j.state}</span>{['queued','downloading'].includes(j.state)&&<button onClick={()=>onCancel(j.id)}>Cancel</button>}{['failed','canceled','interrupted'].includes(j.state)&&<button onClick={()=>onRetry(j.id)}>Retry</button>}{j.state==='completed'&&<><button onClick={()=>onOpen(j.id)}>Open</button><button onClick={()=>onReveal(j.id)}>Reveal</button></>}{['completed','failed','canceled','interrupted'].includes(j.state)&&<button onClick={()=>onRemove(j.id)}>Remove record</button>}</div>)}</div>}
 createRoot(document.getElementById('root')!).render(<React.StrictMode><App/></React.StrictMode>);
