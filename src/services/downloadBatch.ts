@@ -1,6 +1,6 @@
 import { mediaClient } from './mediaClient';
 
-export type BatchItem = { title: string; url: string };
+export type BatchItem = { title: string; url: string; playlist_name?: string; playlist_url?: string };
 export type BatchProgress = { total: number; processed: number; queued: number; failures: { title: string; error: string }[] };
 
 // Analyze and enqueue one at a time: keep extractor memory bounded and never
@@ -15,7 +15,9 @@ export async function queueLinks(items: BatchItem[], quality: string,
     try {
       const media = await client.analyze(item.url);
       if (stopped()) break;
-      await client.enqueue(media.analysis_id, quality);
+      if (item.playlist_url) {
+        await client.enqueue(media.analysis_id, quality, { name: item.playlist_name || 'Playlist', url: item.playlist_url });
+      } else { await client.enqueue(media.analysis_id, quality); }
       progress.queued++;
     } catch (error) {
       progress.failures.push({ title: item.title, error: String(error) });
