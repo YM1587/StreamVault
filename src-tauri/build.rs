@@ -15,5 +15,15 @@ fn main() {
     if let Some(commit) = commit.filter(|value| !value.is_empty()) {
         println!("cargo:rustc-env=STREAMVAULT_GIT_COMMIT={commit}");
     }
+    // Debug runs resolve the media tools on PATH. Only packaged builds
+    // need Tauri to copy target-specific sidecar binaries.
+    if tauri_build::is_dev() && std::env::var("PROFILE").as_deref() == Ok("debug") {
+        let mut config: serde_json::Value = std::env::var("TAURI_CONFIG")
+            .ok()
+            .map(|json| serde_json::from_str(&json).expect("invalid Tauri config override"))
+            .unwrap_or_else(|| serde_json::json!({}));
+        config["bundle"]["externalBin"] = serde_json::json!([]);
+        std::env::set_var("TAURI_CONFIG", config.to_string());
+    }
     tauri_build::build();
 }
