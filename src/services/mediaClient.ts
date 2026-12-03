@@ -23,6 +23,16 @@ const mediaSchema = z.object({
   formats: z.array(formatSchema),
   recommended_format_id: z.string().nullable(),
 });
+const transferSchema = z.object({
+  done: z.number().nonnegative(), total: z.number().nonnegative().nullable(),
+  speed: z.number().nonnegative().nullable(), estimated: z.boolean(),
+  phase: z.string(), updated_at: z.number(),
+});
+const detailsSchema = z.object({
+  size_bytes: z.number().nullable(), format: z.string().nullable(),
+  media_type: z.enum(['video', 'audio']).nullable(), height: z.number().nullable(),
+  fps: z.number().nullable(), bitrate_kbps: z.number().nullable(),
+});
 const jobSchema = z.object({
   id: z.string().uuid(),
   title: z.string(),
@@ -31,6 +41,9 @@ const jobSchema = z.object({
   error: z.string().nullable(),
   created_at: z.string(),
   attempt: z.number().int().positive(),
+  channel: z.string().nullable().default(null), channel_id: z.string().nullable().default(null),
+  playlist_name: z.string().nullable().default(null), playlist_url: z.string().nullable().default(null),
+  details: detailsSchema.nullable().default(null), transfer: transferSchema.nullable().default(null),
 });
 const settingsSchema = z.object({
   destination: z.string(),
@@ -38,7 +51,8 @@ const settingsSchema = z.object({
   theme: z.enum(['dark', 'light']),
   quality: z.string(),
 });
-const progressSchema = z.object({ id: z.string().uuid(), done: z.number().nonnegative(), total: z.number().nonnegative().nullable() });
+const progressSchema = transferSchema.extend({ id: z.string().uuid() });
+export type TransferProgress = z.infer<typeof transferSchema>;
 
 export type MediaFormat = z.infer<typeof formatSchema>;
 export type MediaInfo = z.infer<typeof mediaSchema>;
@@ -53,8 +67,8 @@ export const mediaClient = {
   getSettings: async () => settingsSchema.parse(await invoke('get_settings')),
   pickDestination: async () => z.string().nullable().parse(await invoke('pick_destination')),
   updateQuality: async (quality: string) => settingsSchema.parse(await invoke('update_quality', { quality })),
-  playlist: async (url: string) => z.array(z.object({ title: z.string(), url: z.string() })).parse(await invoke('analyze_playlist', { url })),
-  enqueue: async (analysisId: string, quality: string) => jobSchema.parse(await invoke('enqueue_download', { analysisId, quality })),
+  playlist: async (url: string) => z.array(z.object({ title: z.string(), url: z.string(), playlist_name: z.string(), playlist_url: z.string() })).parse(await invoke('analyze_playlist', { url })),
+  enqueue: async (analysisId: string, quality: string, playlist?: { name: string; url: string }) => jobSchema.parse(await invoke('enqueue_download', { analysisId, quality, playlistName: playlist?.name ?? null, playlistUrl: playlist?.url ?? null })),
   cancel: async (id: string) => invoke<void>('cancel_job', { id }),
   retry: async (id: string) => jobSchema.parse(await invoke('retry_job', { id })),
   open: async (id: string) => invoke<void>('open_file', { id }),
