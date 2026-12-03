@@ -8,7 +8,8 @@ use std::{
 #[cfg(debug_assertions)]
 use streamvault_core::validate_fixture_url;
 use streamvault_core::{
-    safe_filename, safe_format_id, select_best, validate_url, JobState, MediaFormat, MediaInfo,
+    safe_filename, safe_format_id, select_best, select_quality, valid_quality, validate_url,
+    JobState, MediaFormat, MediaInfo,
 };
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -19,6 +20,14 @@ use tokio::{
     sync::{Mutex, Semaphore},
 };
 use uuid::Uuid;
+
+// Project only the fields used by analysis. Full extractor JSON can contain many
+// megabytes of caption URLs and fragment data even for a short video.
+const ANALYSIS_TEMPLATE: &str = concat!(
+    "{\"title\": %(title)j, \"duration\": %(duration)j, ",
+    "\"formats\": %(formats.:.{format_id,width,height,fps,vcodec,acodec,ext,",
+    "filesize,filesize_approx,dynamic_range,tbr,has_drm})j}"
+);
 
 struct AppState {
     db: sqlx::SqlitePool,
@@ -33,6 +42,7 @@ struct Settings {
     destination: String,
     concurrency: i64,
     theme: String,
+    quality: String,
 }
 
 #[derive(serde::Serialize, sqlx::FromRow)]
@@ -49,6 +59,12 @@ struct Job {
 fn tool(name: &str, app: &tauri::AppHandle) -> PathBuf {
     // Development fallback is intentional. Release builds must package verified sidecars.
     if cfg!(debug_assertions) {
+        if name == "yt-dlp" {
+            let local = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.tools/yt-dlp");
+            if local.is_file() {
+                return local;
+            }
+        }
         return name.into();
     }
     app.path().resolve_external_bin(name).unwrap_or_default()
@@ -108,12 +124,17 @@ async fn ensure_staging_directory(path: &Path) -> std::io::Result<()> {
 async fn engine_status(
     app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
-) -> HashMap<String, String> {
+) -> Result<HashMap<String, String>, String> {
     let mut result = HashMap::new();
     for name in ["yt-dlp", "ffmpeg", "ffprobe"] {
+        let version_flag = if name == "yt-dlp" {
+            "--version"
+        } else {
+            "-version"
+        };
         let version = tokio::time::timeout(
             Duration::from_secs(5),
-            Command::new(tool(name, &app)).arg("--version").output(),
+            Command::new(tool(name, &app)).arg(version_flag).output(),
         )
         .await;
         let value = match version {
@@ -155,7 +176,7 @@ async fn engine_status(
             .unwrap_or("Unavailable")
             .into(),
     );
-    result
+    Ok(result)
 }
 
 #[tauri::command]
@@ -182,8 +203,13 @@ async fn analyze_media(
     let mut child = Command::new(tool("yt-dlp", &app))
         .args([
             "--ignore-config",
+            "--js-runtimes",
+            "node",
             "--no-playlist",
-            "--dump-single-json",
+            "--print",
+            ANALYSIS_TEMPLATE,
+            "--output-na-placeholder",
+            "null",
             "--skip-download",
             "--no-warnings",
             parsed.as_str(),
@@ -199,7 +225,7 @@ async fn analyze_media(
     let read = tokio::time::timeout_at(deadline, limited.read_to_end(&mut metadata)).await;
     if metadata.len() > 8_000_000 {
         let _ = child.kill().await;
-        return Err("Media metadata exceeds the allowed size".into());
+        return Err("Video details exceed StreamVault's 8 MB analysis limit. This is unrelated to the video's duration or download size.".into());
     }
     if !matches!(read, Ok(Ok(_))) {
         let _ = child.kill().await;
@@ -212,7 +238,7 @@ async fn analyze_media(
     }
     let v: serde_json::Value =
         serde_json::from_slice(&metadata).map_err(|_| "Invalid media metadata".to_string())?;
-    let formats = v["formats"]
+    let formats: Vec<MediaFormat> = v["formats"]
         .as_array()
         .map(|items| {
             items
@@ -285,10 +311,81 @@ async fn list_jobs(state: State<'_, Arc<AppState>>) -> Result<Vec<Job>, String> 
     .map_err(|e| e.to_string())
 }
 
+#[derive(serde::Serialize)]
+struct PlaylistItem {
+    title: String,
+    url: String,
+}
+
+#[tauri::command]
+async fn analyze_playlist(url: String, app: tauri::AppHandle) -> Result<Vec<PlaylistItem>, String> {
+    let parsed = validate_url(&url).map_err(|e| e.to_string())?;
+    let mut child = Command::new(tool("yt-dlp", &app))
+        .args([
+            "--ignore-config",
+            "--js-runtimes",
+            "node",
+            "--yes-playlist",
+            "--flat-playlist",
+            "--playlist-end",
+            "501",
+            "--skip-download",
+            "--print",
+            "playlist:%(entries.:.{url,title,webpage_url})j",
+            parsed.as_str(),
+        ])
+        .kill_on_drop(true)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "yt-dlp is unavailable")?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or("Could not read playlist")?
+        .take(8_000_001);
+    let mut bytes = Vec::new();
+    let read = tokio::time::timeout_at(deadline, stdout.read_to_end(&mut bytes)).await;
+    if !matches!(read, Ok(Ok(_))) || bytes.len() > 8_000_000 {
+        let _ = child.kill().await;
+        return Err("Playlist is too large or took too long to load".into());
+    }
+    if !matches!(tokio::time::timeout_at(deadline, child.wait()).await, Ok(Ok(status)) if status.success())
+    {
+        let _ = child.kill().await;
+        return Err("Could not load this playlist. It may be unavailable or private.".into());
+    }
+    let entries: Vec<serde_json::Value> =
+        serde_json::from_slice(&bytes).map_err(|_| "Invalid playlist response")?;
+    if entries.len() > 500 {
+        return Err("This playlist exceeds the current limit of 500 items".into());
+    }
+    let items: Vec<_> = entries
+        .into_iter()
+        .filter_map(|entry| {
+            let url = entry["webpage_url"]
+                .as_str()
+                .or_else(|| entry["url"].as_str())?;
+            Some(PlaylistItem {
+                title: entry["title"]
+                    .as_str()
+                    .unwrap_or("Unavailable video")
+                    .to_owned(),
+                url: url.to_owned(),
+            })
+        })
+        .collect();
+    if items.is_empty() {
+        return Err("No videos found. Enter a playlist link.".into());
+    }
+    Ok(items)
+}
+
 #[tauri::command]
 async fn get_settings(state: State<'_, Arc<AppState>>) -> Result<Settings, String> {
     sqlx::query_as::<_, Settings>(
-        "SELECT destination,concurrency,theme FROM preferences WHERE id=1",
+        "SELECT destination,concurrency,theme,quality FROM preferences WHERE id=1",
     )
     .fetch_one(&state.db)
     .await
@@ -296,12 +393,15 @@ async fn get_settings(state: State<'_, Arc<AppState>>) -> Result<Settings, Strin
 }
 
 #[tauri::command]
-async fn update_theme(theme: String, state: State<'_, Arc<AppState>>) -> Result<Settings, String> {
-    if theme != "dark" && theme != "light" {
-        return Err("Choose the dark or light theme".into());
+async fn update_quality(
+    quality: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Settings, String> {
+    if !valid_quality(&quality) {
+        return Err("Choose a supported quality".into());
     }
-    sqlx::query("UPDATE preferences SET theme=? WHERE id=1")
-        .bind(theme)
+    sqlx::query("UPDATE preferences SET quality=? WHERE id=1")
+        .bind(quality)
         .execute(&state.db)
         .await
         .map_err(|e| e.to_string())?;
@@ -390,14 +490,10 @@ async fn reveal_file(
 #[tauri::command]
 async fn enqueue_download(
     analysis_id: Uuid,
-    format_id: String,
-    authorized: bool,
+    quality: String,
     app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<Job, String> {
-    if !authorized {
-        return Err("Confirm that you are authorized to save this media".into());
-    }
     let (url, info, created_at) = state
         .analyses
         .lock()
@@ -408,15 +504,13 @@ async fn enqueue_download(
     if created_at.elapsed() >= Duration::from_secs(600) {
         return Err("Analysis expired; analyze the URL again".into());
     }
-    let selected = info
-        .formats
-        .iter()
-        .find(|f| f.id == format_id)
+    let selected = select_quality(&info.formats, &quality)
         .cloned()
-        .ok_or("Selected format is unavailable")?;
+        .ok_or("No format is available for this quality")?;
+    let format_id = selected.id.clone();
     let id = Uuid::new_v4();
     let settings = sqlx::query_as::<_, Settings>(
-        "SELECT destination,concurrency,theme FROM preferences WHERE id=1",
+        "SELECT destination,concurrency,theme,quality FROM preferences WHERE id=1",
     )
     .fetch_one(&state.db)
     .await
@@ -609,25 +703,32 @@ async fn run_download(
     } else {
         selected.id.clone()
     };
-    let child = Command::new(tool("yt-dlp", &app))
-        .args([
-            "--ignore-config",
-            "--no-playlist",
-            "--no-overwrites",
-            "--continue",
-            "--newline",
-            "--progress-template",
-            "download:%(progress.downloaded_bytes)s/%(progress.total_bytes)s",
-            "-f",
-            &selection,
-            "--ffmpeg-location",
-        ])
-        .arg(tool("ffmpeg", &app))
+    let mut downloader = Command::new(tool("yt-dlp", &app));
+    downloader.args([
+        "--ignore-config",
+        "--js-runtimes",
+        "node",
+        "--no-playlist",
+        "--no-overwrites",
+        "--continue",
+        "--newline",
+        "--progress-template",
+        "download:%(progress.downloaded_bytes)s/%(progress.total_bytes)s",
+        "-f",
+        &selection,
+    ]);
+    // In development yt-dlp can find FFmpeg and FFprobe on PATH.
+    if !cfg!(debug_assertions) {
+        downloader
+            .arg("--ffmpeg-location")
+            .arg(tool("ffmpeg", &app));
+    }
+    let child = downloader
         .arg("-o")
         .arg(&output)
         .arg(&url)
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn();
     let mut child = match child {
@@ -646,6 +747,23 @@ async fn run_download(
             return;
         }
     };
+    // Drain stderr while the process runs. Keep only a short tail so a noisy
+    // extractor cannot consume unbounded memory or block on a full pipe.
+    let stderr = child.stderr.take().map(|mut stderr| {
+        tokio::spawn(async move {
+            let mut chunk = [0_u8; 1024];
+            let mut tail = Vec::new();
+            while let Ok(count) = stderr.read(&mut chunk).await {
+                if count == 0 {
+                    break;
+                }
+                tail.extend_from_slice(&chunk[..count]);
+                let excess = tail.len().saturating_sub(4096);
+                tail.drain(..excess);
+            }
+            tail
+        })
+    });
     let stdout = child.stdout.take();
     if let Some(mut stdout) = stdout {
         let app_progress = app.clone();
@@ -710,15 +828,23 @@ async fn run_download(
         return;
     }
     if !status.is_ok_and(|s| s.success()) {
-        set_state(
-            id,
-            JobState::Failed,
-            &app,
-            &state,
-            None,
-            Some("Download process failed".into()),
-        )
-        .await;
+        // Persist a readable diagnosis without storing media URLs or tokens
+        // that the downloader may include in its raw error output.
+        let mut message = "Download process failed".to_owned();
+        if let Some(reader) = stderr {
+            if let Ok(Ok(tail)) = tokio::time::timeout(Duration::from_secs(1), reader).await {
+                let stderr = String::from_utf8_lossy(&tail);
+                if let Some((_, response)) = stderr.rsplit_once("HTTP Error ") {
+                    if let Some(code) = response
+                        .get(..3)
+                        .filter(|code| code.bytes().all(|byte| byte.is_ascii_digit()))
+                    {
+                        message = format!("The media server rejected the download (HTTP {code}).");
+                    }
+                }
+            }
+        }
+        set_state(id, JobState::Failed, &app, &state, None, Some(message)).await;
         return;
     }
     if !set_state(id, JobState::Verifying, &app, &state, None, None).await {
@@ -902,7 +1028,7 @@ async fn run_download(
                 Some(final_path.to_string_lossy().into_owned()),
                 None,
             )
-            .await
+            .await;
         }
         Err(e) => {
             set_state(
@@ -913,7 +1039,7 @@ async fn run_download(
                 None,
                 Some(format!("Cannot save output: {e}")),
             )
-            .await
+            .await;
         }
     }
 }
@@ -996,5 +1122,5 @@ pub fn run() {
             }
         });
         Ok(())
-    }).invoke_handler(tauri::generate_handler![engine_status, analyze_media, list_jobs, get_settings, update_theme, pick_destination, open_file, reveal_file, enqueue_download, cancel_job, retry_job, remove_history]).run(tauri::generate_context!()).expect("Tauri startup failed");
+    }).invoke_handler(tauri::generate_handler![engine_status, analyze_media, list_jobs, get_settings, update_quality, analyze_playlist, pick_destination, open_file, reveal_file, enqueue_download, cancel_job, retry_job, remove_history]).run(tauri::generate_context!()).expect("Tauri startup failed");
 }
