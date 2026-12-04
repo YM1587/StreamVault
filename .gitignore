@@ -8,3 +8,12 @@ src-tauri/binaries/
 __pycache__/
 .tools/
 src-tauri/gen/
+.packaging-cache/
+.packaging-build/
+artifacts/
+src-tauri/resources/third-party/
+src-tauri/icons/android/
+src-tauri/icons/ios/
+src-tauri/icons/Square*.png
+src-tauri/icons/StoreLogo.png
+src-tauri/icons/64x64.png
