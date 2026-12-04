@@ -68,6 +68,8 @@ Tauri requires source filenames such as `ffmpeg-x86_64-pc-windows-msvc.exe`. It 
 6. Check the accompanying `TARGET-SHA256SUMS`. It covers installer files and the dependency source/notice ZIP.
 7. Install and launch on the intended OS. Test a download with audio, saved preferences after restart, and opening the saved file before promoting that platform's candidate.
 
+On Windows, the file shown as **Application** with a `.exe` extension is the NSIS setup program. The **Windows Installer Package** with a `.msi` extension is an alternative installer. Use either one; do not install both. The ZIP is the GitHub artifact container or dependency source/notice archive, and `SHA256SUMS` is a checksum list, not an installer. Installed StreamVault launches its bundled command-line media tools without opening console windows.
+
 For a versioned draft (after all source changes are committed and pushed):
 
 ```bash
