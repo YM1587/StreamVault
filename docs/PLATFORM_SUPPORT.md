@@ -1,12 +1,12 @@
-# Platform support
+# Platform status
 
-No platform is currently classified as supported. All statuses below are **Not tested** unless noted.
+CI is configured for four native targets. Configuration does not establish support; remote build and installer acceptance evidence are recorded separately.
 
-| Target | Native build | Installer | Install/launch | Media workflow | Upgrade | Signing |
-|---|---|---|---|---|---|---|
-| Windows x64 | Not tested | Not tested | Not tested | Not tested | Not tested | Not tested |
-| Linux x64 Ubuntu 22.04 | Blocked: GTK3/WebKitGTK 4.1 dev files absent | Not tested | Not tested | Not tested | Not tested | Not tested |
-| macOS Intel | Not tested | Not tested | Not tested | Not tested | Not tested | Not tested |
-| macOS Apple Silicon | Not tested | Not tested | Not tested | Not tested | Not tested | Not tested |
+| Target | Development evidence | CI/installers | Signing |
+|---|---|---|---|
+| Linux x64 (Ubuntu 22.04 workstation) | Native download, metadata, progress and persistence verified | Candidate pipeline prepared; see run evidence | No publisher signing configured |
+| Windows x64 | Not tested locally | Candidate pipeline prepared; native run pending | Unsigned |
+| macOS Intel | Not tested locally | Candidate pipeline prepared; native run pending | Ad-hoc; not notarized |
+| macOS Apple Silicon | Not tested locally | Candidate pipeline prepared; native run pending | Ad-hoc; not notarized |
 
-Minimum OS versions are not declared pending native runtime evidence. Windows ARM64 and Linux ARM64 are future targets.
+No Windows ARM64 or Linux ARM64 builds are configured. Minimum supported OS versions and broad installer support remain subject to native testing of Tauri and bundled dependencies. See the [README](../README.md) for the exact runners, outputs, and release procedure.
