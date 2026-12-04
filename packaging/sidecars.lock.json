@@ -1,0 +1,59 @@
+{
+  "yt_dlp_version": "2026.11.23",
+  "node_version": "24.22.3",
+  "ffmpeg_version": "8.0.1",
+  "ffmpeg_source": {
+    "url": "https://ffmpeg.org/releases/ffmpeg-8.0.1.tar.xz",
+    "sha256": "05ee0b03119b45c0bdb4df654b96802e909e0a752f72e4fe3794f487229e5a41"
+  },
+  "yt_dlp_source": {
+    "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp.tar.gz",
+    "sha256": "8f757547e94c723415fd82bb5da857d8e1b24be2e34218890dfaac134907723e"
+  },
+  "targets": {
+    "x86_64-unknown-linux-gnu": {
+      "yt_dlp": {
+        "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp_linux",
+        "sha256": "249ddb058234276bc449b9cd9492aad9f133bda5923c61a9e39983ae114ef17d"
+      },
+      "node": {
+        "url": "https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.gz",
+        "sha256": "061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2"
+      }
+    },
+    "x86_64-pc-windows-msvc": {
+      "yt_dlp": {
+        "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp.exe",
+        "sha256": "622ed48023cac1daa52a3bf3a6ac38f03514de214b5f0fa069389fd0f6d17e5c"
+      },
+      "node": {
+        "url": "https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip",
+        "sha256": "e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f"
+      }
+    },
+    "x86_64-apple-darwin": {
+      "yt_dlp": {
+        "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp_macos",
+        "sha256": "57654854886d0398a798895aadf5173e2749fbb5e249b9f3728022ab376e11fb"
+      },
+      "node": {
+        "url": "https://nodejs.org/dist/v24.22.3/node-v24.22.3-darwin-x64.tar.gz",
+        "sha256": "977614af0504c81045e7fd85596dbca0e5f951b96681516dadafedcca8c447f7"
+      }
+    },
+    "aarch64-apple-darwin": {
+      "yt_dlp": {
+        "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp_macos",
+        "sha256": "57654854886d0398a798895aadf5173e2749fbb5e249b9f3728022ab376e11fb"
+      },
+      "node": {
+        "url": "https://nodejs.org/dist/v24.22.3/node-v24.22.3-darwin-arm64.tar.gz",
+        "sha256": "ff6e17d4874b76d272212b908cc020d6e815fba5a6c7eaaa06add725840307fd"
+      }
+    }
+  },
+  "yt_dlp_notices": {
+    "url": "https://raw.githubusercontent.com/yt-dlp/yt-dlp/2026.11.23/THIRD_PARTY_LICENSES.txt",
+    "sha256": "510233b06ab5222b087d3384ac82ee3f369fde9991fb71e08175d88b72383584"
+  }
+}
