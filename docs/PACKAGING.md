@@ -1,9 +1,48 @@
-# Packaging status and procedure
+# Packaging
 
-No installer has been produced or verified. The package workflow is a guarded candidate build, not a release workflow.
+The [README](../README.md) explains the CI/CD pipeline, how to run it, artifact locations, release tags, and signing limitations.
 
-Tauri expects `yt-dlp`, `ffmpeg`, and `ffprobe` under `src-tauri/binaries/`, each named with the Rust target triple and `.exe` on Windows. See the [Tauri sidecar specification](https://v2.tauri.app/develop/sidecar/). The source repository does not contain these generated executables. The build must acquire approved target artifacts, verify their version, architecture, checksum and redistribution terms, then place them there before invoking Tauri. That preparation script and dependency manifest are outstanding; the workflow fails early when sidecars are absent.
+## Implementation map
 
-The native build command is `npm run tauri build -- --target TARGET --config src-tauri/tauri.PLATFORM.conf.json` after `npm ci`, Cargo lockfile resolution and platform prerequisites. Platform overlays request NSIS and MSI on Windows, an app bundle and DMG on macOS, and Debian and AppImage on Linux. Linux packaging uses the Ubuntu 22.04 runner as the proposed compatibility baseline; actual runtime compatibility still needs installation tests.
+| File | Responsibility |
+|---|---|
+| `.github/workflows/ci.yml` | Frontend/database checks and native Rust quality gates |
+| `.github/workflows/package.yml` | Four native builds, tool smoke tests, installer uploads |
+| `.github/workflows/release.yml` | Version/ref validation and draft prerelease creation |
+| `packaging/sidecars.lock.json` | Pinned upstream versions, URLs and SHA-256 hashes |
+| `scripts/prepare_sidecars.py` | Verified downloads, safe extraction, sidecar names, licenses |
+| `scripts/build_ffmpeg.sh` | Native limited LGPL FFmpeg/FFprobe compilation |
+| `scripts/smoke_sidecars.py` | Tool versions, native Node architecture, synthetic download/merge/probe |
+| `scripts/verify_artifacts.py` | Installer collection, dependency sources/evidence, checksums |
+| `scripts/check_release_version.py` | Tag and package-version consistency |
+| `src-tauri/build.rs` | Development-only exclusion of generated release resources and sidecars |
+| `src-tauri/src/lib.rs` | Installed sidecar resolution, including the bundled JavaScript runtime |
 
-The package workflow now runs `scripts/verify_artifacts.py` after bundling. It requires each target's installer extensions, rejects empty files and symlinks, and writes SHA-256 checksums. This script was exercised against disposable sample files; it has not inspected any real installer. Executable architecture, bundled media executables, install and launch behavior, authorized fixture download, FFprobe output, settings and history persistence, upgrades, and uninstall safety remain separate checks. Save exact runner/tool versions. Do not publish any candidate as a supported release until the platform matrix passes.
+## Release evidence
+
+A green source test is not proof of an installer working. Retain the Actions run URL, source commit, downloaded checksums, and each platform's install/launch/media/persistence results. The generated smoke report records tool versions. Release artifacts include matching FFmpeg/yt-dlp source archives, license notices, and build flags.
+
+A macOS `.app` may legitimately contain symbolic links. The collector checks and publishes the DMG installer, not every internal app resource. Linux expects both DEB and AppImage; Windows expects both NSIS EXE and MSI. An empty or missing installer fails packaging.
+
+The draft job waits for every platform. If any matrix job fails, investigate that runner's logs, fix the source, and build a new candidate. Do not label untested platforms as supported. The release job refuses to overwrite a published release.
+
+## Local validation — 2026-12-04
+
+Linux release compilation completed under a 4 GB memory cap with one Cargo job.
+Tauri produced both `StreamVault_0.1.0_amd64.deb` (96.48 MiB) and
+`StreamVault_0.1.0_amd64.AppImage` (167.10 MiB). The artifact collector created
+the dependency archive and checksums under `artifacts/x86_64-unknown-linux-gnu/`.
+The exact staged Linux tools passed their HTTP download/remux/probe test.
+Frontend build/10 tests, Python 10 tests, Rust 9 tests, and Clippy passed.
+The local installers came from the working tree before its CI/CD commit.
+Installation and launch acceptance remains pending, including Linux.
+
+## Remaining acceptance work
+
+- Run the workflow with access to the actual GitHub repository and inspect all four jobs.
+- Verify install/launch and an authorized media download on Windows and both Mac architectures.
+- Test upgrade/uninstall behavior and file associations if added later.
+- Add certificate import/signing/notarization steps for trusted public distribution.
+- Review third-party source and notice coverage for the exact tools being redistributed.
+
+The candidate workflow uses ad-hoc macOS signing and unsigned Windows installers. It does not configure automatic application updates or host a web application.
