@@ -84,8 +84,23 @@ fn tool(name: &str, app: &tauri::AppHandle) -> PathBuf {
     app.path().resolve_external_bin(name).unwrap_or_default()
 }
 
+fn tool_command(name: &str, app: &tauri::AppHandle) -> Command {
+    let command = Command::new(tool(name, app));
+    // Bundled command-line tools should not open a console over the desktop UI.
+    #[cfg(windows)]
+    {
+        let mut command = command;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        command
+    }
+    #[cfg(not(windows))]
+    {
+        command
+    }
+}
+
 fn media_downloader(app: &tauri::AppHandle) -> Command {
-    let mut command = Command::new(tool("yt-dlp", app));
+    let mut command = tool_command("yt-dlp", app);
     let runtime = if cfg!(debug_assertions) {
         "node".to_owned()
     } else {
@@ -133,7 +148,7 @@ async fn fill_file_details(
     if !metadata.is_file() || metadata.file_type().is_symlink() {
         return;
     }
-    let mut probe = Command::new(tool("ffprobe", app));
+    let mut probe = tool_command("ffprobe", app);
     probe.args(["-v", "error", "-show_entries", "format=bit_rate:stream=codec_type,height,avg_frame_rate,r_frame_rate,bit_rate:stream_disposition=attached_pic", "-of", "json"]).arg(path);
     let Some(value) = bounded_json(probe, 20, 128_000).await else {
         return;
@@ -242,7 +257,7 @@ async fn engine_status(
         };
         let version = tokio::time::timeout(
             Duration::from_secs(5),
-            Command::new(tool(name, &app)).arg(version_flag).output(),
+            tool_command(name, &app).arg(version_flag).output(),
         )
         .await;
         let value = match version {
@@ -1057,7 +1072,7 @@ async fn run_download(
     }
     let probe = tokio::time::timeout(
         std::time::Duration::from_secs(30),
-        Command::new(tool("ffprobe", &app))
+        tool_command("ffprobe", &app)
             .args([
                 "-v",
                 "error",
