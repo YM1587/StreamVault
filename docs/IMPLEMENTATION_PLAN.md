@@ -200,3 +200,36 @@ Screenshots of that test's active transfer and library were visually reviewed.
 The actual existing library recovered Tropical Sounds Radio, Bien, and Manchester
 United channel names and measured details for its three saved videos. Full real
 playlist downloading remains subject to the previously recorded verification gap.
+
+
+### 2026-12-04 — Native CI/CD installer pipeline
+
+Replaced placeholder packaging/release steps with reusable CI gates and native
+Linux x64, Windows x64, Intel Mac, and Apple Silicon build jobs. Packaging now
+fetches checksum-pinned yt-dlp/Node binaries, builds FFmpeg/FFprobe from pinned
+source, runs a synthetic download/merge/probe test, includes licenses/source
+archives, and uploads installers with SHA-256 checksums. Release tags must match
+all package versions; all platforms must pass before a draft prerelease is
+created. Published releases cannot be overwritten by the workflow.
+
+Release code explicitly resolves the bundled Node runtime for yt-dlp. Added
+native desktop icon formats and kept generated sidecars/resources out of Git.
+The README documents each stage, artifacts, tag triggers, permissions, memory
+limits, unsigned/ad-hoc-signed candidates, and remaining platform acceptance.
+
+Validation so far: frontend production build and 10 tests passed; 10 Python
+migration/packaging tests passed; Rust Clippy passed with warnings rejected.
+Checksum-verified Linux tools passed the local HTTP download, byte comparison,
+FFmpeg remux, and FFprobe stream/dimension test. That test caught a missing
+wrapped_avframe decoder, which was added before the successful rerun.
+
+GitHub publication remains blocked: the connected account is YM1587, but the
+app returns repository-not-found for YM1587/StreamVault, and local Git has no
+HTTPS credentials. The owner is granting app access. No remote Actions run,
+release tag, or public release has been created in this session. Windows and
+macOS build/install results are still pending actual runner and device tests.
+
+Final local verification: all 9 Rust tests passed. The memory-limited release
+build produced both Linux installers (DEB 96.48 MiB, AppImage 167.10 MiB).
+Artifact collection, dependency-source ZIP creation, and SHA-256 generation
+succeeded. The collector was corrected to exclude Tauri helper AppImages. Installer installation/launch acceptance remains pending.
