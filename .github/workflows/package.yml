@@ -1,10 +1,15 @@
 name: Package candidates
 on:
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
   package:
+    needs: checks
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -14,33 +19,56 @@ jobs:
           - { runner: macos-15-intel, target: x86_64-apple-darwin, config: src-tauri/tauri.macos.conf.json }
           - { runner: macos-15, target: aarch64-apple-darwin, config: src-tauri/tauri.macos.conf.json }
     runs-on: ${{ matrix.runner }}
+    env:
+      CARGO_BUILD_JOBS: '2'
+      FFMPEG_BUILD_JOBS: '2'
+      APPIMAGE_EXTRACT_AND_RUN: '1'
+      # Ad-hoc signing permits local macOS testing; this is not notarization.
+      APPLE_SIGNING_IDENTITY: '-'
     steps:
       - uses: actions/checkout@v4
-      - name: Install Linux desktop build dependencies
+      - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
-      - name: Verify release inputs exist
-        shell: bash
-        run: |
-          test -f Cargo.lock
-          test -f package-lock.json
-          test -x "src-tauri/binaries/yt-dlp-${{ matrix.target }}" || test -f "src-tauri/binaries/yt-dlp-${{ matrix.target }}.exe"
-          test -x "src-tauri/binaries/ffmpeg-${{ matrix.target }}" || test -f "src-tauri/binaries/ffmpeg-${{ matrix.target }}.exe"
-          test -x "src-tauri/binaries/ffprobe-${{ matrix.target }}" || test -f "src-tauri/binaries/ffprobe-${{ matrix.target }}.exe"
+          sudo apt-get install -y build-essential libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf libfuse2
       - uses: actions/setup-node@v4
         with: { node-version: '24', cache: npm }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: '${{ matrix.target }}' }
+      - uses: Swatinem/rust-cache@v2
+        with: { key: '${{ matrix.target }}-release' }
+      - uses: actions/cache@v4
+        with:
+          path: .packaging-cache
+          key: sidecar-downloads-${{ matrix.target }}-${{ hashFiles('packaging/sidecars.lock.json') }}
+      - run: python scripts/prepare_sidecars.py ${{ matrix.target }}
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: MINGW64
+          update: true
+          install: make mingw-w64-x86_64-gcc
+      - name: Build FFmpeg on Windows
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: bash scripts/build_ffmpeg.sh ${{ matrix.target }}
+      - name: Build FFmpeg on Linux or macOS
+        if: runner.os != 'Windows'
+        shell: bash
+        run: bash scripts/build_ffmpeg.sh ${{ matrix.target }}
+      - name: Verify bundled tool versions and media workflow
+        run: python scripts/smoke_sidecars.py ${{ matrix.target }}
       - run: npm ci
-      - run: npm run build
-      - run: npm run tauri build -- --target ${{ matrix.target }} --config ${{ matrix.config }}
-      - name: Verify installers and write checksums
-        run: python scripts/verify_artifacts.py ${{ matrix.target }} src-tauri/target/${{ matrix.target }}/release/bundle
+      - name: Build native installers
+        run: npm run tauri build -- --target ${{ matrix.target }} --config ${{ matrix.config }}
+      - name: Collect installers, dependency sources, and checksums
+        run: python scripts/verify_artifacts.py ${{ matrix.target }} target/${{ matrix.target }}/release/bundle
       - uses: actions/upload-artifact@v4
         with:
           name: StreamVault-${{ matrix.target }}
-          path: src-tauri/target/${{ matrix.target }}/release/bundle/
+          path: artifacts/${{ matrix.target }}/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 14
