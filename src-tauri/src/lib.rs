@@ -84,6 +84,17 @@ fn tool(name: &str, app: &tauri::AppHandle) -> PathBuf {
     app.path().resolve_external_bin(name).unwrap_or_default()
 }
 
+fn media_downloader(app: &tauri::AppHandle) -> Command {
+    let mut command = Command::new(tool("yt-dlp", app));
+    let runtime = if cfg!(debug_assertions) {
+        "node".to_owned()
+    } else {
+        format!("node:{}", tool("node", app).to_string_lossy())
+    };
+    command.arg("--js-runtimes").arg(runtime);
+    command
+}
+
 async fn bounded_json(mut command: Command, seconds: u64, limit: u64) -> Option<serde_json::Value> {
     let mut child = command
         .kill_on_drop(true)
@@ -149,8 +160,8 @@ async fn fill_file_details(
                 .await
         {
             if validate_url(&url).is_ok() {
-                let mut extractor = Command::new(tool("yt-dlp", app));
-                extractor.args(["--ignore-config", "--js-runtimes", "node", "--no-playlist", "--skip-download", "--print", "{\"channel\": %(channel,uploader)j, \"channel_id\": %(channel_id,uploader_id)j}", "--output-na-placeholder", "null", &url]);
+                let mut extractor = media_downloader(app);
+                extractor.args(["--ignore-config", "--no-playlist", "--skip-download", "--print", "{\"channel\": %(channel,uploader)j, \"channel_id\": %(channel_id,uploader_id)j}", "--output-na-placeholder", "null", &url]);
                 if let Some(source) = bounded_json(extractor, 30, 16_000).await {
                     let _ = sqlx::query(
                         "UPDATE jobs SET channel=?,channel_id=?,details_checked=2 WHERE id=?",
@@ -223,8 +234,8 @@ async fn engine_status(
     state: State<'_, Arc<AppState>>,
 ) -> Result<HashMap<String, String>, String> {
     let mut result = HashMap::new();
-    for name in ["yt-dlp", "ffmpeg", "ffprobe"] {
-        let version_flag = if name == "yt-dlp" {
+    for name in ["yt-dlp", "ffmpeg", "ffprobe", "node"] {
+        let version_flag = if matches!(name, "yt-dlp" | "node") {
             "--version"
         } else {
             "-version"
@@ -297,11 +308,9 @@ async fn analyze_media(
         }
     };
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
-    let mut child = Command::new(tool("yt-dlp", &app))
+    let mut child = media_downloader(&app)
         .args([
             "--ignore-config",
-            "--js-runtimes",
-            "node",
             "--no-playlist",
             "--print",
             ANALYSIS_TEMPLATE,
@@ -427,11 +436,9 @@ struct PlaylistItem {
 #[tauri::command]
 async fn analyze_playlist(url: String, app: tauri::AppHandle) -> Result<Vec<PlaylistItem>, String> {
     let parsed = validate_url(&url).map_err(|e| e.to_string())?;
-    let mut child = Command::new(tool("yt-dlp", &app))
+    let mut child = media_downloader(&app)
         .args([
             "--ignore-config",
-            "--js-runtimes",
-            "node",
             "--yes-playlist",
             "--flat-playlist",
             "--playlist-end",
@@ -475,7 +482,7 @@ async fn analyze_playlist(url: String, app: tauri::AppHandle) -> Result<Vec<Play
         return Err("This playlist exceeds the current limit of 500 items".into());
     }
     let items: Vec<_> = entries
-        .into_iter()
+        .iter()
         .filter_map(|entry| {
             let url = entry["webpage_url"]
                 .as_str()
@@ -838,11 +845,9 @@ async fn run_download(
     } else {
         selected.id.clone()
     };
-    let mut downloader = Command::new(tool("yt-dlp", &app));
+    let mut downloader = media_downloader(&app);
     downloader.args([
         "--ignore-config",
-        "--js-runtimes",
-        "node",
         "--no-playlist",
         "--no-overwrites",
         "--continue",
