@@ -1,3 +1,19 @@
+# Packaged media tools
+
+Release candidates include separate yt-dlp, Node.js, FFmpeg and FFprobe executables.
+Their pinned versions and upstream hashes are recorded in `packaging/sidecars.lock.json`.
+Generated `third-party` resources contain their license notices, and each candidate
+artifact includes dependency source archives and FFmpeg build instructions.
+
+FFmpeg/FFprobe are built from unmodified FFmpeg source with LGPL components and no
+optional GPL/nonfree features; StreamVault invokes them as separate processes.
+Official standalone yt-dlp executables contain GPLv3+ components. Refer to the
+included upstream third-party notices rather than assuming that yt-dlp's source
+Unlicense covers all packaged components. Node.js includes its upstream LICENSE.
+
+The dependency source/notice ZIP accompanies installers on GitHub Actions and draft
+releases. See README.md for distribution status and licensing references.
+
 # Bundled font notices
 
 The desktop frontend bundles the Latin subsets of Instrument Serif, Inter, and JetBrains Mono from the supplied design reference. Their original notices and license text follow.
