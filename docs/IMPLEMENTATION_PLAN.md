@@ -255,3 +255,6 @@ and destination. Its single Download button passes audio quality through the
 existing analysis, queue and verification path when Audio only is selected.
 Video quality remains a separate saved preference. The URL field wraps above
 the controls at narrow window widths.
+
+The link composer now places Paste inside the URL field, with Clear and Download
+adjacent to the field in one row. The production frontend build passed.
