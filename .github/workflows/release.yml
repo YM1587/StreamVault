@@ -28,12 +28,14 @@ jobs:
   packages:
     needs: validate
     uses: ./.github/workflows/package.yml
+    secrets: inherit
   draft:
     needs: packages
     runs-on: ubuntu-22.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: StreamVault-*
@@ -46,11 +48,12 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         shell: bash
         run: |
+          python scripts/create_update_manifest.py "$RELEASE_TAG" release-assets
           if gh release view "$RELEASE_TAG" --json isDraft >/tmp/release.json 2>/dev/null; then
             test "$(jq -r .isDraft /tmp/release.json)" = true
           else
-            gh release create "$RELEASE_TAG" --verify-tag --draft --prerelease \
-              --title "StreamVault $RELEASE_TAG — test installers" \
+            gh release create "$RELEASE_TAG" --verify-tag --draft \
+              --title "StreamVault $RELEASE_TAG — release candidate" \
               --notes 'Native installers for Linux x64, Windows x64, Intel Mac, and Apple Silicon. These are test candidates: macOS is ad-hoc signed and not notarized; Windows is unsigned. Dependency sources, notices, and SHA-256 checksums accompany each build. Review installation and launch on each target before publishing.'
           fi
           gh release upload "$RELEASE_TAG" release-assets/* --clobber
