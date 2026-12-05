@@ -10,6 +10,7 @@ __pycache__/
 src-tauri/gen/
 .packaging-cache/
 .packaging-build/
+.signing/
 artifacts/
 src-tauri/resources/third-party/
 src-tauri/icons/android/
