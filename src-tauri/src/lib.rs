@@ -303,6 +303,18 @@ async fn engine_status(
 }
 
 #[tauri::command]
+fn supports_in_app_updates() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::env::var_os("APPIMAGE").is_some()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
+    }
+}
+
+#[tauri::command]
 async fn analyze_media(
     url: String,
     app: tauri::AppHandle,
@@ -1254,6 +1266,8 @@ pub fn run() {
     tauri::Builder::default()
     .plugin(tauri_plugin_dialog::init())
     .plugin(tauri_plugin_opener::init())
+    .plugin(tauri_plugin_updater::Builder::new().build())
+    .plugin(tauri_plugin_process::init())
     .setup(|app| {
         let data = app.path().app_data_dir()?;
         std::fs::create_dir_all(&data)?;
@@ -1296,5 +1310,5 @@ pub fn run() {
             }
         });
         Ok(())
-    }).invoke_handler(tauri::generate_handler![engine_status, analyze_media, list_jobs, get_settings, update_quality, analyze_playlist, pick_destination, open_file, reveal_file, enqueue_download, cancel_job, retry_job, remove_history]).run(tauri::generate_context!()).expect("Tauri startup failed");
+    }).invoke_handler(tauri::generate_handler![supports_in_app_updates, engine_status, analyze_media, list_jobs, get_settings, update_quality, analyze_playlist, pick_destination, open_file, reveal_file, enqueue_download, cancel_job, retry_job, remove_history]).run(tauri::generate_context!()).expect("Tauri startup failed");
 }
