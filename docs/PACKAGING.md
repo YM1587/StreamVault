@@ -15,6 +15,7 @@ The [README](../README.md) explains the CI/CD pipeline, how to run it, artifact 
 | `scripts/smoke_sidecars.py` | Tool versions, native Node architecture, synthetic download/merge/probe |
 | `scripts/verify_artifacts.py` | Installer collection, dependency sources/evidence, checksums |
 | `scripts/check_release_version.py` | Tag and package-version consistency |
+| `scripts/create_update_manifest.py` | Signed updater index for published releases |
 | `src-tauri/build.rs` | Development-only exclusion of generated release resources and sidecars |
 | `src-tauri/src/lib.rs` | Installed sidecar resolution, including the bundled JavaScript runtime |
 
@@ -38,6 +39,13 @@ The local installers came from the working tree before its CI/CD commit.
 Installation and launch acceptance remains pending, including Linux.
 
 ## Remaining acceptance work
+
+The updater first ships in 0.2.0. GitHub Actions requires the `TAURI_SIGNING_PRIVATE_KEY`
+secret matching the public key in Tauri configuration. A tagged build creates a
+draft release with `latest.json` and signed update bundles. The owner publishes
+only after installer checks; the app reads GitHub's latest published release.
+Existing 0.1.0 installations require one manual 0.2.0 installation. Future
+updates should be tested from an older installed version on every platform.
 
 - Run the workflow with access to the actual GitHub repository and inspect all four jobs.
 - Verify install/launch and an authorized media download on Windows and both Mac architectures.
