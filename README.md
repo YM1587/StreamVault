@@ -1,6 +1,6 @@
 # StreamVault
 
-A Rust/Tauri desktop media downloader with a React interface. It remembers download quality, reports live transfer statistics, and organizes saved video/audio by playlist and channel. Paste reads the desktop clipboard, and **Download audio** saves an audio-only stream for one link or playlist without changing the saved video-quality preference.
+A Rust/Tauri desktop media downloader with a React interface. It remembers download quality, reports live transfer statistics, and organizes saved video/audio by playlist and channel. Paste reads the desktop clipboard, and **Download as** selects Video or Audio only for links and playlists without changing the saved video-quality preference.
 
 **Current status:** the Linux development app has passed native download and persistence tests. Local Linux DEB and AppImage packaging also passed. This repository now contains a CI/CD pipeline for native installers on four targets. A configured workflow is not proof of a successful remote build: check the Actions run and its artifacts before distributing an installer. The four-platform Package candidates workflow has passed; the owner has installed Windows, while in-app update acceptance on all platforms remains pending.
 
