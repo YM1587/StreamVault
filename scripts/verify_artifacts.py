@@ -42,6 +42,14 @@ def collect(target, bundle_dir, output):
         if path.is_symlink() or path.stat().st_size == 0:
             raise ValueError('Invalid installer: ' + str(path))
         shutil.copyfile(path, output / f'{target}-{path.name}')
+    update_bundle = next(p for p in files if p.name.endswith(('.AppImage', '.exe', '.dmg')))
+    if target.endswith('apple-darwin'):
+        update_bundle = next((bundle_dir / 'macos').glob('*.app.tar.gz'))
+        shutil.copyfile(update_bundle, output / f'{target}-{update_bundle.name}')
+    signature = Path(str(update_bundle) + '.sig')
+    if not signature.is_file() or signature.stat().st_size == 0:
+        raise ValueError('Missing updater signature: ' + str(signature))
+    shutil.copyfile(signature, output / f'{target}-{signature.name}')
     return files
 
 def main():
