@@ -246,3 +246,11 @@ version is 0.2.0, which existing 0.1.0 users install manually once. Frontend,
 Python, Rust tests and Clippy passed locally. A memory-limited Linux release build produced signed 0.2.0 AppImage and DEB
 artifacts; the AppImage signature passed artifact collection. Remote signed
 builds, publication, and cross-platform in-app update acceptance remain pending.
+
+### 2026-12-05 — Paste and audio controls
+
+The Paste button now uses Tauri's clipboard manager with read-text permission,
+so desktop WebViews can read the system clipboard. The composer exposes a direct
+Download audio action that passes the already-supported audio quality to the
+existing analysis, queue and verification path without changing saved video
+quality. The URL field wraps above the controls at narrow window widths.
