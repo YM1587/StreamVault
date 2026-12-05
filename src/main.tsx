@@ -17,6 +17,7 @@ function App(){
  const [collapsed,setCollapsed]=useState(false);
  const [page,setPage]=useState<Page>('Overview');
  const [settingsTab,setSettingsTab]=useState<'Downloads'|'Diagnostics'|'About'>('Downloads');
+ const [downloadType,setDownloadType]=useState<'video'|'audio'>(()=>localStorage.getItem('streamvault.downloadType')==='audio'?'audio':'video');
  const [url,setUrl]=useState('');
  const [jobs,setJobs]=useState<Job[]>([]);
  const [health,setHealth]=useState<Record<string,string>>({});
@@ -33,7 +34,12 @@ function App(){
    if(!inDesktop)return;
    refresh();
    mediaClient.engineStatus().then(setHealth).catch(e=>setError(String(e)));
-   mediaClient.getSettings().then(setPreferences).catch(e=>setError(String(e)));
+   mediaClient.getSettings().then(async settings=>{
+     if(settings.quality==='audio'){
+       setDownloadType('audio');localStorage.setItem('streamvault.downloadType','audio');
+       setPreferences(await mediaClient.updateQuality('best'));
+     }else setPreferences(settings);
+   }).catch(e=>setError(String(e)));
    let mounted=true;let unsubscribe:(()=>void)|undefined;
    mediaClient.subscribe(refresh,event=>setProgress(p=>({...p,[event.id]:event}))).then(stop=>{if(mounted)unsubscribe=stop;else stop()}).catch(e=>setError(String(e)));
    return()=>{mounted=false;unsubscribe?.()};
@@ -43,10 +49,11 @@ function App(){
    setSaving(true);setError('');
    try{setPreferences(await mediaClient.updateQuality(quality))}catch(e){setError(String(e))}finally{setSaving(false)}
  };
- const startDownload=async(qualityOverride?:string)=>{
+ const chooseDownloadType=(type:'video'|'audio')=>{setDownloadType(type);localStorage.setItem('streamvault.downloadType',type)};
+ const startDownload=async()=>{
    if(inFlight.current||!preferences)return;
    inFlight.current=true;setBusy(true);setError('');setBatch(null);stopBatch.current=false;
-   const source=url.trim();const quality=qualityOverride||preferences.quality;
+   const source=url.trim();const quality=downloadType==='audio'?'audio':preferences.quality==='audio'?'best':preferences.quality;
    try{
      const parsed=new URL(source);
      const playlist=page==='Playlists'||parsed.searchParams.has('list')||parsed.pathname.includes('/playlist');
@@ -97,9 +104,8 @@ function App(){
            <button onClick={pasteLink}><Clipboard size={15}/> Paste</button>
            <button className="icon-button" onClick={()=>setUrl('')} disabled={!url} aria-label="Clear link"><X size={15}/></button>
            <button className="primary" onClick={()=>void startDownload()} disabled={!inDesktop||!preferences||busy||saving||!url.trim()}>{busy?'Adding…':page==='Playlists'?'Download playlist':'Download'}</button>
-           <button onClick={()=>void startDownload('audio')} disabled={!inDesktop||!preferences||busy||saving||!url.trim()}>{page==='Playlists'?'Download playlist audio':'Download audio'}</button>
          </div>
-         <div className="download-defaults"><QualitySelect value={preferences?.quality||'best'} onChange={changeQuality} disabled={!inDesktop||!preferences||busy||saving}/><button className="destination-choice" onClick={pickDestination} disabled={!inDesktop||busy} title={preferences?.destination}><Folder size={14}/><span>{preferences?.destination?.split(/[\\/]/).filter(Boolean).pop()||'Save folder'}</span></button><span className="muted">{saving?'Saving…':'Remembered for next time'}</span></div>
+         <div className="download-defaults"><label className="saved-quality">Download as<select value={downloadType} onChange={event=>chooseDownloadType(event.target.value as 'video'|'audio')} disabled={busy}><option value="video">Video</option><option value="audio">Audio only</option></select></label><QualitySelect value={preferences?.quality||'best'} onChange={changeQuality} disabled={!inDesktop||!preferences||busy||saving} audioOnly={downloadType==='audio'}/><button className="destination-choice" onClick={pickDestination} disabled={!inDesktop||busy} title={preferences?.destination}><Folder size={14}/><span>{preferences?.destination?.split(/[\\/]/).filter(Boolean).pop()||'Save folder'}</span></button>{saving&&<span className="muted">Saving…</span>}</div>
        </div></div>
        <div className="sectiontitle"><h2>Recent downloads</h2><button onClick={()=>setPage('Downloads')}>View all →</button></div><RecentActivity jobs={jobs.slice(0,6)} actions={actions}/>
      </>}
