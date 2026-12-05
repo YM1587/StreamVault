@@ -133,5 +133,5 @@ button[aria-pressed=true]{background:var(--acbg)}
 .library-tools .back-group{display:inline-flex;gap:8px;align-items:center;width:auto;height:auto;border:0;padding:4px}.settings-tabs{padding:0;margin-bottom:20px}.recent-list{overflow-x:auto}
 @media(max-width:700px){.media-download-row{grid-template-columns:minmax(160px,1fr) 240px 28px;min-width:520px;gap:8px;padding:8px}.library-grid{grid-template-columns:repeat(auto-fill,minmax(240px,1fr))}}
 
-.url-row{flex-wrap:wrap}.url-row input{flex-basis:100%}
+.url-row{flex-wrap:nowrap;align-items:stretch}.url-input-wrap{position:relative;flex:1;min-width:0}.url-input-wrap input{width:100%;padding-right:88px}.url-row .paste-in-input{position:absolute;top:4px;right:4px;height:24px;padding:0 8px;border:0;background:var(--elev);color:var(--tx2);font-size:11px}.url-row .paste-in-input:hover{background:var(--hov);color:var(--tx)}
 .download-defaults .saved-quality select{width:130px}.download-defaults .destination-choice{max-width:160px}.audio-quality{display:inline-flex;align-items:center;min-width:130px;min-height:32px;color:var(--tx2)}
