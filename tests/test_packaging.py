@@ -5,6 +5,7 @@ import json
 import tempfile
 import unittest
 import tarfile
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +18,8 @@ def module(name):
 prepare = module('prepare_sidecars')
 artifacts = module('verify_artifacts')
 version = module('check_release_version')
+sys.path.insert(0, str(ROOT / 'scripts'))
+manifest = module('create_update_manifest')
 
 class PackagingTests(unittest.TestCase):
     def test_archive_rejects_path_escape(self):
@@ -48,6 +51,9 @@ class PackagingTests(unittest.TestCase):
             root = Path(tmp); bundle = root/'bundle'; bundle.mkdir()
             (bundle/'dmg').mkdir()
             (bundle/'dmg/StreamVault.dmg').write_bytes(b'installer')
+            (bundle/'macos').mkdir()
+            (bundle/'macos/StreamVault.app.tar.gz').write_bytes(b'update')
+            (bundle/'macos/StreamVault.app.tar.gz.sig').write_bytes(b'signature')
             app = bundle/'StreamVault.app'; app.mkdir()
             (app/'empty-resource').write_bytes(b'')
             files = artifacts.collect('aarch64-apple-darwin',bundle,root/'out')
@@ -66,3 +72,16 @@ class PackagingTests(unittest.TestCase):
             for tool in target.values():
                 self.assertRegex(tool['sha256'],r'^[a-f0-9]{64}$')
                 self.assertTrue(tool['url'].startswith('https://'))
+
+    def test_update_manifest_requires_signed_assets_for_every_platform(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            for target, extension in manifest.TARGETS.values():
+                asset = directory / f'{target}-StreamVault{extension}'
+                asset.write_bytes(b'update')
+                Path(str(asset) + '.sig').write_text('signed-value')
+            result = manifest.make_manifest('v0.2.0', directory)
+            self.assertEqual(set(result['platforms']), set(manifest.TARGETS))
+            Path(str(asset) + '.sig').unlink()
+            with self.assertRaises(ValueError):
+                manifest.make_manifest('v0.2.0', directory)
