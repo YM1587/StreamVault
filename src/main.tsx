@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { readText } from '@tauri-apps/plugin-clipboard-manager';
 import { createRoot } from 'react-dom/client';
 import { mediaClient, type Job, type Preferences, type TransferProgress } from './services/mediaClient';
 import { queueLinks, type BatchProgress } from './services/downloadBatch';
@@ -42,10 +43,10 @@ function App(){
    setSaving(true);setError('');
    try{setPreferences(await mediaClient.updateQuality(quality))}catch(e){setError(String(e))}finally{setSaving(false)}
  };
- const startDownload=async()=>{
+ const startDownload=async(qualityOverride?:string)=>{
    if(inFlight.current||!preferences)return;
    inFlight.current=true;setBusy(true);setError('');setBatch(null);stopBatch.current=false;
-   const source=url.trim();const quality=preferences.quality;
+   const source=url.trim();const quality=qualityOverride||preferences.quality;
    try{
      const parsed=new URL(source);
      const playlist=page==='Playlists'||parsed.searchParams.has('list')||parsed.pathname.includes('/playlist');
@@ -55,6 +56,14 @@ function App(){
      await queueLinks(items,quality,setBatch,()=>stopBatch.current);
      await refresh();
    }catch(e){setError(String(e))}finally{setBusy(false);inFlight.current=false}
+ };
+ const pasteLink=async()=>{
+   setError('');
+   try{
+     const text=(inDesktop?await readText():await navigator.clipboard.readText()).trim();
+     if(!text){setError('Clipboard has no text link.');return}
+     setUrl(text);
+   }catch(e){setError(`Could not read clipboard: ${String(e)}. Paste into the field with Ctrl+V instead.`)}
  };
  const pickDestination=async()=>{try{const chosen=await mediaClient.pickDestination();if(chosen)setPreferences(p=>p?{...p,destination:chosen}:null)}catch(e){setError(String(e))}};
  const removeRecord=async(id:string)=>{if(!window.confirm('Remove this item from the list? The downloaded file will stay on your computer.'))return;try{await mediaClient.removeHistory(id);await refresh()}catch(e){setError(String(e))}};
@@ -85,9 +94,10 @@ function App(){
        <div className="simple-heading"><h1>{page==='Playlists'?'Playlists':'Download a video'}</h1></div>
        <div className="card download-composer"><div className="body">
          <div className="row url-row"><input id="url" aria-label={page==='Playlists'?'Playlist link':'Video or playlist link'} value={url} onChange={e=>setUrl(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&inDesktop&&!busy&&!saving&&url.trim())void startDownload()}} placeholder={page==='Playlists'?'Paste a playlist link':'Paste a video or playlist link'}/>
-           <button onClick={async()=>{try{setUrl(await navigator.clipboard.readText())}catch{setError('Paste the link into the field.')}}}><Clipboard size={15}/> Paste</button>
+           <button onClick={pasteLink}><Clipboard size={15}/> Paste</button>
            <button className="icon-button" onClick={()=>setUrl('')} disabled={!url} aria-label="Clear link"><X size={15}/></button>
-           <button className="primary" onClick={startDownload} disabled={!inDesktop||!preferences||busy||saving||!url.trim()}>{busy?'Adding…':page==='Playlists'?'Download playlist':'Download'}</button>
+           <button className="primary" onClick={()=>void startDownload()} disabled={!inDesktop||!preferences||busy||saving||!url.trim()}>{busy?'Adding…':page==='Playlists'?'Download playlist':'Download'}</button>
+           <button onClick={()=>void startDownload('audio')} disabled={!inDesktop||!preferences||busy||saving||!url.trim()}>{page==='Playlists'?'Download playlist audio':'Download audio'}</button>
          </div>
          <div className="download-defaults"><QualitySelect value={preferences?.quality||'best'} onChange={changeQuality} disabled={!inDesktop||!preferences||busy||saving}/><button className="destination-choice" onClick={pickDestination} disabled={!inDesktop||busy} title={preferences?.destination}><Folder size={14}/><span>{preferences?.destination?.split(/[\\/]/).filter(Boolean).pop()||'Save folder'}</span></button><span className="muted">{saving?'Saving…':'Remembered for next time'}</span></div>
        </div></div>
