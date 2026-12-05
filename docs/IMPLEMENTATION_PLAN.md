@@ -233,3 +233,16 @@ Final local verification: all 9 Rust tests passed. The memory-limited release
 build produced both Linux installers (DEB 96.48 MiB, AppImage 167.10 MiB).
 Artifact collection, dependency-source ZIP creation, and SHA-256 generation
 succeeded. The collector was corrected to exclude Tauri helper AppImages. Installer installation/launch acceptance remains pending.
+
+### 2026-12-05 — In-app updater
+
+Added manual update checking and user-approved installation in About, with the
+Tauri updater/process plugins and public signing key. The private key remains
+locally in ignored `.signing/streamvault.key`; the owner must back it up and set
+`TAURI_SIGNING_PRIVATE_KEY` in GitHub Actions. Candidate builds now require that
+secret and publish signed bundles. Tagged draft releases generate `latest.json`;
+only a published release is offered to installed users. First updater-enabled
+version is 0.2.0, which existing 0.1.0 users install manually once. Frontend,
+Python, Rust tests and Clippy passed locally. A memory-limited Linux release build produced signed 0.2.0 AppImage and DEB
+artifacts; the AppImage signature passed artifact collection. Remote signed
+builds, publication, and cross-platform in-app update acceptance remain pending.
