@@ -100,8 +100,8 @@ function App(){
      {(page==='Overview'||page==='Playlists')&&<>
        <div className="simple-heading"><h1>{page==='Playlists'?'Playlists':'Download a video'}</h1></div>
        <div className="card download-composer"><div className="body">
-         <div className="row url-row"><input id="url" aria-label={page==='Playlists'?'Playlist link':'Video or playlist link'} value={url} onChange={e=>setUrl(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&inDesktop&&!busy&&!saving&&url.trim())void startDownload()}} placeholder={page==='Playlists'?'Paste a playlist link':'Paste a video or playlist link'}/>
-           <button onClick={pasteLink}><Clipboard size={15}/> Paste</button>
+         <div className="row url-row"><div className="url-input-wrap"><input id="url" aria-label={page==='Playlists'?'Playlist link':'Video or playlist link'} value={url} onChange={e=>setUrl(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&inDesktop&&!busy&&!saving&&url.trim())void startDownload()}} placeholder={page==='Playlists'?'Paste a playlist link':'Paste a video or playlist link'}/>
+           <button className="paste-in-input" onClick={pasteLink} aria-label="Paste link from clipboard"><Clipboard size={14}/> Paste</button></div>
            <button className="icon-button" onClick={()=>setUrl('')} disabled={!url} aria-label="Clear link"><X size={15}/></button>
            <button className="primary" onClick={()=>void startDownload()} disabled={!inDesktop||!preferences||busy||saving||!url.trim()}>{busy?'Adding…':page==='Playlists'?'Download playlist':'Download'}</button>
          </div>
