@@ -250,7 +250,8 @@ builds, publication, and cross-platform in-app update acceptance remain pending.
 ### 2026-12-05 — Paste and audio controls
 
 The Paste button now uses Tauri's clipboard manager with read-text permission,
-so desktop WebViews can read the system clipboard. The composer exposes a direct
-Download audio action that passes the already-supported audio quality to the
-existing analysis, queue and verification path without changing saved video
-quality. The URL field wraps above the controls at narrow window widths.
+so desktop WebViews can read the system clipboard. The composer now places a persistent Video/Audio only selector beside quality
+and destination. Its single Download button passes audio quality through the
+existing analysis, queue and verification path when Audio only is selected.
+Video quality remains a separate saved preference. The URL field wraps above
+the controls at narrow window widths.
