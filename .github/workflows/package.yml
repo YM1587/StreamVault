@@ -36,6 +36,24 @@ jobs:
         with: { node-version: '24', cache: npm }
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
+      - name: Validate updater signing key
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          import base64, os
+          key = os.environ.get('TAURI_SIGNING_PRIVATE_KEY', '')
+          print(f'Updater signing key length: {len(key)} characters')
+          if len(key) != 348:
+              raise SystemExit('Expected the complete 348-character contents of .signing/streamvault.key in the repository secret')
+          try:
+              decoded = base64.b64decode(key, validate=True)
+          except ValueError as error:
+              raise SystemExit(f'Updater signing key is not valid base64: {error}')
+          if not decoded.startswith(b'untrusted comment:'):
+              raise SystemExit('Updater signing key is not a Tauri private key')
+          PY
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: '${{ matrix.target }}' }
       - uses: Swatinem/rust-cache@v2
@@ -62,11 +80,6 @@ jobs:
       - name: Verify bundled tool versions and media workflow
         run: python scripts/smoke_sidecars.py ${{ matrix.target }}
       - run: npm ci
-      - name: Require updater signing key
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-        shell: bash
-        run: test -n "$TAURI_SIGNING_PRIVATE_KEY" || { echo 'Set the TAURI_SIGNING_PRIVATE_KEY repository secret'; exit 1; }
       - name: Build native installers
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
