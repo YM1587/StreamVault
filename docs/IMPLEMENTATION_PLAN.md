@@ -258,3 +258,13 @@ the controls at narrow window widths.
 
 The link composer now places Paste inside the URL field, with Clear and Download
 adjacent to the field in one row. The production frontend build passed.
+
+### 2026-12-07 — Updater signing failure diagnosis
+
+A GitHub Mac package compiled and bundled successfully, then failed to decode
+the updater secret (reported invalid input length 205). The local private key is
+a single 348-character base64 line and successfully signed the Linux candidate.
+The package workflow now validates key length and base64 immediately after
+Python setup, before downloading/building tools, and reports only the length.
+The owner must replace the GitHub repository secret with the exact private-key
+contents; no key material is logged.
