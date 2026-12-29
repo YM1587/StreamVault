@@ -211,6 +211,42 @@ pub fn select_quality<'a>(formats: &'a [MediaFormat], quality: &str) -> Option<&
         .or_else(audio)
 }
 
+/// What a quality choice will actually fetch, for display before downloading.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Selection {
+    pub media_type: &'static str,
+    pub height: Option<u32>,
+    pub fps: Option<f64>,
+    pub dynamic_range: Option<String>,
+    /// Combined video and audio size. None unless every part reports one.
+    pub bytes: Option<u64>,
+    pub estimated: bool,
+    /// False only when the source is known to offer no sound.
+    pub has_audio: bool,
+}
+
+pub fn describe_selection(formats: &[MediaFormat], quality: &str) -> Option<Selection> {
+    let selected = select_quality(formats, quality)?;
+    let audio_only = selected.video_codec.as_deref() == Some("none");
+    // The downloader merges the best audio track into a silent video stream.
+    let silent = !audio_only && selected.audio_codec.as_deref() == Some("none");
+    let audio = silent.then(|| select_quality(formats, "audio")).flatten();
+    let parts = [Some(selected), audio];
+    let bytes = parts.iter().flatten().try_fold(0_u64, |total, part| {
+        total.checked_add(part.estimated_bytes?)
+    });
+    Some(Selection {
+        media_type: if audio_only { "audio" } else { "video" },
+        height: selected.height,
+        fps: selected.fps,
+        dynamic_range: selected.dynamic_range.clone(),
+        bytes,
+        // yt-dlp makes the final audio choice, so a combined size is approximate.
+        estimated: audio.is_some() || selected.size_basis.as_deref() != Some("source_reported"),
+        has_audio: !silent || audio.is_some(),
+    })
+}
+
 pub fn select_best(formats: &[MediaFormat], cap: Option<u32>) -> Option<&MediaFormat> {
     formats
         .iter()
@@ -376,6 +412,36 @@ mod tests {
                 .as_str(),
             "higher"
         );
+    }
+    #[test]
+    fn describes_the_whole_download_without_inventing_sizes() {
+        let format = |id: &str, height: Option<u32>, audio: &str, bytes: Option<u64>| MediaFormat {
+            id: id.into(),
+            width: None,
+            height,
+            fps: None,
+            video_codec: Some(if height.is_some() { "h264" } else { "none" }.into()),
+            audio_codec: Some(audio.into()),
+            container: None,
+            estimated_bytes: bytes,
+            size_basis: Some("source_reported".into()),
+            dynamic_range: None,
+            bitrate_kbps: None,
+        };
+        let video = format("v", Some(1080), "none", Some(900));
+        let audio = format("a", None, "opus", Some(100));
+        let both = [video.clone(), audio.clone()];
+        let merged = describe_selection(&both, "best").unwrap();
+        assert_eq!((merged.bytes, merged.estimated), (Some(1000), true));
+        assert!(merged.has_audio);
+        let sound = describe_selection(&both, "audio").unwrap();
+        assert_eq!((sound.media_type, sound.bytes), ("audio", Some(100)));
+        assert!(!sound.estimated);
+        let unknown = [video.clone(), format("a", None, "opus", None)];
+        assert_eq!(describe_selection(&unknown, "best").unwrap().bytes, None);
+        let silent = [video];
+        assert!(!describe_selection(&silent, "best").unwrap().has_audio);
+        assert!(describe_selection(&silent, "audio").is_none());
     }
     #[test]
     fn state_machine_rejects_false_completion() {

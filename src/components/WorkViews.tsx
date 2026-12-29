@@ -14,7 +14,7 @@ export function coverFor(title: string) {
   const hash = [...title].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7);
   const [a,b] = palettes[hash % palettes.length]; return `linear-gradient(135deg, ${a}, ${b})`;
 }
-function JobCover({ title, large = false }: { title: string; large?: boolean }) {
+export function JobCover({ title, large = false }: { title: string; large?: boolean }) {
   return <div className={'job-cover'+(large?' large':'')} style={{background:coverFor(title)}}><Play size={large?25:14}/></div>;
 }
 const statusLabels = { queued: 'Waiting', downloading: 'Connecting…', processing: 'Merging audio & video…', verifying: 'Checking file…', completed: 'Completed', failed: 'Failed', canceled: 'Canceled', interrupted: 'Interrupted' };

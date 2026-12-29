@@ -1,4 +1,4 @@
-import type { Job, TransferProgress } from './mediaClient';
+import type { Job, Selection, TransferProgress } from './mediaClient';
 
 export const activeStates = new Set(['queued', 'downloading', 'processing', 'verifying']);
 export function formatBytes(bytes: number) {
@@ -6,6 +6,21 @@ export function formatBytes(bytes: number) {
   let value = bytes, index = 0;
   while (value >= 1000 && index < units.length - 1) { value /= 1000; index++; }
   return `${value.toFixed(index ? 1 : 0)} ${units[index]}`;
+}
+export function formatDuration(seconds: number | null) {
+  if (seconds == null) return 'Unknown length';
+  const total = Math.round(seconds), hours = Math.floor(total / 3600);
+  const minutes = Math.floor(total / 60) % 60, rest = String(total % 60).padStart(2, '0');
+  return hours ? `${hours}:${String(minutes).padStart(2, '0')}:${rest}` : `${minutes}:${rest}`;
+}
+export function selectionSummary(selection: Selection) {
+  const { media_type, height, fps, dynamic_range, bytes, estimated } = selection;
+  return [
+    media_type === 'audio' ? 'Audio only' : height ? `${height}p` : 'Video',
+    media_type === 'video' && fps ? `${Number(fps.toFixed(2))} fps` : null,
+    media_type === 'video' && dynamic_range && dynamic_range.toUpperCase() !== 'SDR' ? dynamic_range : null,
+    bytes == null ? 'Unknown size' : `${estimated ? '≈' : ''}${formatBytes(bytes)}`,
+  ].filter(Boolean).join(' · ');
 }
 export function transferSummary(progress: TransferProgress | undefined | null, now = Date.now()) {
   if (!progress) return { percent: null, size: 'Connecting…', speed: '—', phase: '' };

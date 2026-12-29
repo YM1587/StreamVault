@@ -16,8 +16,8 @@ use std::{
 #[cfg(debug_assertions)]
 use streamvault_core::validate_fixture_url;
 use streamvault_core::{
-    safe_filename, safe_format_id, select_best, select_quality, valid_quality, validate_url,
-    JobState, MediaFormat, MediaInfo,
+    describe_selection, safe_filename, safe_format_id, select_best, select_quality, valid_quality,
+    validate_url, JobState, MediaFormat, MediaInfo, Selection,
 };
 use tauri::{Emitter, Manager, Runtime, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -444,6 +444,21 @@ async fn analyze_media(
     Ok(info)
 }
 
+/// Describes what the current quality choice would download from an analyzed link.
+#[tauri::command]
+async fn preview_selection(
+    analysis_id: Uuid,
+    quality: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Selection, String> {
+    let analyses = state.analyses.lock().await;
+    let (_, info, _) = analyses
+        .get(&analysis_id)
+        .ok_or("Analysis expired; analyze the URL again")?;
+    describe_selection(&info.formats, &quality)
+        .ok_or_else(|| "No format is available for this quality".into())
+}
+
 #[tauri::command]
 async fn list_jobs(state: State<'_, Arc<AppState>>) -> Result<Vec<Job>, String> {
     let mut jobs = sqlx::query_as::<_, Job>(
@@ -466,6 +481,7 @@ struct PlaylistItem {
     url: String,
     playlist_name: String,
     playlist_url: String,
+    duration_seconds: Option<f64>,
 }
 
 #[tauri::command]
@@ -485,7 +501,7 @@ async fn analyze_playlist(
             "501",
             "--skip-download",
             "--print",
-            "playlist:{\"title\": %(title)j, \"entries\": %(entries.:.{url,title,webpage_url})j}",
+            "playlist:{\"title\": %(title)j, \"entries\": %(entries.:.{url,title,webpage_url,duration})j}",
             "--output-na-placeholder",
             "null",
             parsed.as_str(),
@@ -535,6 +551,7 @@ async fn analyze_playlist(
                 url: url.to_owned(),
                 playlist_name: playlist_name.to_owned(),
                 playlist_url: parsed.as_str().to_owned(),
+                duration_seconds: entry["duration"].as_f64(),
             })
         })
         .collect();
@@ -1438,7 +1455,7 @@ pub fn run() {
         Ok(())
     }).on_window_event(|window, event| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = event { confirm_close(window, api); }
-    }).invoke_handler(tauri::generate_handler![supports_in_app_updates, engine_status, analyze_media, list_jobs, get_settings, update_quality, analyze_playlist, pick_destination, open_file, reveal_file, enqueue_download, cancel_job, retry_job, remove_history]).build(tauri::generate_context!()).expect("Tauri startup failed")
+    }).invoke_handler(tauri::generate_handler![supports_in_app_updates, engine_status, analyze_media, preview_selection, list_jobs, get_settings, update_quality, analyze_playlist, pick_destination, open_file, reveal_file, enqueue_download, cancel_job, retry_job, remove_history]).build(tauri::generate_context!()).expect("Tauri startup failed")
     .run(|app, event| {
         if let tauri::RunEvent::Exit = event {
             if let Some(state) = app.try_state::<Arc<AppState>>() { state.tools.shut_down(); }
