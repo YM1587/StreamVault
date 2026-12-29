@@ -1,10 +1,16 @@
 mod media_details;
+mod process;
+mod staging;
 use media_details::{MediaDetails, TransferProgress};
+use process::Supervisor;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 #[cfg(debug_assertions)]
@@ -13,8 +19,8 @@ use streamvault_core::{
     safe_filename, safe_format_id, select_best, select_quality, valid_quality, validate_url,
     JobState, MediaFormat, MediaInfo,
 };
-use tauri::{Emitter, Manager, State};
-use tauri_plugin_dialog::DialogExt;
+use tauri::{Emitter, Manager, Runtime, State};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 use tokio::{
     io::AsyncReadExt,
@@ -39,6 +45,41 @@ struct AppState {
     processes: Mutex<HashMap<Uuid, tokio::sync::oneshot::Sender<()>>>,
     slots: Semaphore,
     transfers: Mutex<HashMap<String, TransferProgress>>,
+    tools: Supervisor,
+    running: AtomicUsize,
+    close_prompt: AtomicBool,
+}
+
+impl AppState {
+    fn new(db: sqlx::SqlitePool, data_dir: PathBuf) -> Self {
+        Self {
+            db,
+            data_dir,
+            analyses: Mutex::default(),
+            processes: Mutex::default(),
+            slots: Semaphore::new(2),
+            transfers: Mutex::default(),
+            tools: Supervisor::default(),
+            running: AtomicUsize::new(0),
+            close_prompt: AtomicBool::new(false),
+        }
+    }
+}
+
+/// Counts a download as running until its task ends, however it ends.
+struct Running<'a>(&'a AtomicUsize);
+
+impl<'a> Running<'a> {
+    fn start(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(count)
+    }
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 #[derive(serde::Serialize, sqlx::FromRow)]
@@ -70,7 +111,11 @@ struct Job {
     transfer: Option<TransferProgress>,
 }
 
-fn tool(name: &str, app: &tauri::AppHandle) -> PathBuf {
+fn tool<R: Runtime>(name: &str, app: &tauri::AppHandle<R>) -> PathBuf {
+    #[cfg(test)]
+    if let Some(folder) = app.try_state::<tests::FakeTools>() {
+        return folder.0.join(name);
+    }
     // Development fallback is intentional. Release builds must package verified sidecars.
     if cfg!(debug_assertions) {
         if name == "yt-dlp" {
@@ -84,7 +129,7 @@ fn tool(name: &str, app: &tauri::AppHandle) -> PathBuf {
     app.path().resolve_external_bin(name).unwrap_or_default()
 }
 
-fn tool_command(name: &str, app: &tauri::AppHandle) -> Command {
+fn tool_command<R: Runtime>(name: &str, app: &tauri::AppHandle<R>) -> Command {
     let command = Command::new(tool(name, app));
     // Bundled command-line tools should not open a console over the desktop UI.
     #[cfg(windows)]
@@ -99,7 +144,7 @@ fn tool_command(name: &str, app: &tauri::AppHandle) -> Command {
     }
 }
 
-fn media_downloader(app: &tauri::AppHandle) -> Command {
+fn media_downloader<R: Runtime>(app: &tauri::AppHandle<R>) -> Command {
     let mut command = tool_command("yt-dlp", app);
     let runtime = if cfg!(debug_assertions) {
         "node".to_owned()
@@ -110,38 +155,26 @@ fn media_downloader(app: &tauri::AppHandle) -> Command {
     command
 }
 
-async fn bounded_json(mut command: Command, seconds: u64, limit: u64) -> Option<serde_json::Value> {
-    let mut child = command
-        .kill_on_drop(true)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut output = child.stdout.take()?.take(limit + 1);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
-    let mut bytes = Vec::new();
-    if !matches!(
-        tokio::time::timeout_at(deadline, output.read_to_end(&mut bytes)).await,
-        Ok(Ok(_))
-    ) || bytes.len() as u64 > limit
-    {
-        let _ = child.kill().await;
-        return None;
-    }
-    if !matches!(tokio::time::timeout_at(deadline, child.wait()).await, Ok(Ok(status)) if status.success())
-    {
-        return None;
-    }
+async fn bounded_json(
+    tools: &Supervisor,
+    command: Command,
+    seconds: u64,
+    limit: u64,
+) -> Option<serde_json::Value> {
+    let bytes = tools
+        .output(command, Duration::from_secs(seconds), limit)
+        .await?;
     serde_json::from_slice(&bytes).ok()
 }
 
-async fn fill_file_details(
-    db: &sqlx::SqlitePool,
-    app: &tauri::AppHandle,
+async fn fill_file_details<R: Runtime>(
+    state: &AppState,
+    app: &tauri::AppHandle<R>,
     id: &str,
     path: &Path,
     recover_channel: bool,
 ) {
+    let db = &state.db;
     let Ok(metadata) = tokio::fs::symlink_metadata(path).await else {
         return;
     };
@@ -150,7 +183,7 @@ async fn fill_file_details(
     }
     let mut probe = tool_command("ffprobe", app);
     probe.args(["-v", "error", "-show_entries", "format=bit_rate:stream=codec_type,height,avg_frame_rate,r_frame_rate,bit_rate:stream_disposition=attached_pic", "-of", "json"]).arg(path);
-    let Some(value) = bounded_json(probe, 20, 128_000).await else {
+    let Some(value) = bounded_json(&state.tools, probe, 20, 128_000).await else {
         return;
     };
     let details = media_details::from_probe(
@@ -177,7 +210,7 @@ async fn fill_file_details(
             if validate_url(&url).is_ok() {
                 let mut extractor = media_downloader(app);
                 extractor.args(["--ignore-config", "--no-playlist", "--skip-download", "--print", "{\"channel\": %(channel,uploader)j, \"channel_id\": %(channel_id,uploader_id)j}", "--output-na-placeholder", "null", &url]);
-                if let Some(source) = bounded_json(extractor, 30, 16_000).await {
+                if let Some(source) = bounded_json(&state.tools, extractor, 30, 16_000).await {
                     let _ = sqlx::query(
                         "UPDATE jobs SET channel=?,channel_id=?,details_checked=2 WHERE id=?",
                     )
@@ -222,27 +255,6 @@ async fn publish_verified(source: &Path, destination: &Path) -> std::io::Result<
     result
 }
 
-async fn ensure_staging_directory(path: &Path) -> std::io::Result<()> {
-    for directory in [
-        path.parent()
-            .ok_or_else(|| std::io::Error::other("Invalid staging path"))?,
-        path,
-    ] {
-        match tokio::fs::create_dir(directory).await {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-        let metadata = tokio::fs::symlink_metadata(directory).await?;
-        if !metadata.is_dir() || metadata.file_type().is_symlink() {
-            return Err(std::io::Error::other(
-                "Staging path is not a safe directory",
-            ));
-        }
-    }
-    Ok(())
-}
-
 #[tauri::command]
 async fn engine_status(
     app: tauri::AppHandle,
@@ -255,25 +267,19 @@ async fn engine_status(
         } else {
             "-version"
         };
-        let version = tokio::time::timeout(
-            Duration::from_secs(5),
-            tool_command(name, &app).arg(version_flag).output(),
-        )
-        .await;
+        let mut command = tool_command(name, &app);
+        command.arg(version_flag);
+        let version = state
+            .tools
+            .output(command, Duration::from_secs(5), 64_000)
+            .await;
         let value = match version {
-            Ok(Ok(o)) if o.status.success() => {
-                let text = if o.stdout.is_empty() {
-                    &o.stderr
-                } else {
-                    &o.stdout
-                };
-                String::from_utf8_lossy(text)
-                    .lines()
-                    .next()
-                    .unwrap_or("unknown")
-                    .to_string()
-            }
-            _ => "Unavailable".into(),
+            Some(text) => String::from_utf8_lossy(&text)
+                .lines()
+                .next()
+                .unwrap_or("unknown")
+                .to_string(),
+            None => "Unavailable".into(),
         };
         result.insert(name.into(), value);
     }
@@ -335,7 +341,8 @@ async fn analyze_media(
         }
     };
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
-    let mut child = media_downloader(&app)
+    let mut command = media_downloader(&app);
+    command
         .args([
             "--ignore-config",
             "--no-playlist",
@@ -347,26 +354,27 @@ async fn analyze_media(
             "--no-warnings",
             parsed.as_str(),
         ])
-        .kill_on_drop(true)
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
+        .stderr(Stdio::null());
+    let mut child = state
+        .tools
+        .spawn(command)
         .map_err(|_| "yt-dlp is unavailable".to_string())?;
-    let stdout = child.stdout.take().ok_or("Could not read media metadata")?;
+    let stdout = child.take_stdout().ok_or("Could not read media metadata")?;
     let mut limited = stdout.take(8_000_001);
     let mut metadata = Vec::new();
     let read = tokio::time::timeout_at(deadline, limited.read_to_end(&mut metadata)).await;
     if metadata.len() > 8_000_000 {
-        let _ = child.kill().await;
+        child.kill().await;
         return Err("Video details exceed StreamVault's 8 MB analysis limit. This is unrelated to the video's duration or download size.".into());
     }
     if !matches!(read, Ok(Ok(_))) {
-        let _ = child.kill().await;
+        child.kill().await;
         return Err("Media analysis timed out or failed".into());
     }
     let status = tokio::time::timeout_at(deadline, child.wait()).await;
     if !matches!(status, Ok(Ok(exit)) if exit.success()) {
-        let _ = child.kill().await;
+        child.kill().await;
         return Err("Media analysis failed. The source may be unsupported or restricted.".into());
     }
     let v: serde_json::Value =
@@ -461,9 +469,14 @@ struct PlaylistItem {
 }
 
 #[tauri::command]
-async fn analyze_playlist(url: String, app: tauri::AppHandle) -> Result<Vec<PlaylistItem>, String> {
+async fn analyze_playlist(
+    url: String,
+    app: tauri::AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<PlaylistItem>, String> {
     let parsed = validate_url(&url).map_err(|e| e.to_string())?;
-    let mut child = media_downloader(&app)
+    let mut command = media_downloader(&app);
+    command
         .args([
             "--ignore-config",
             "--yes-playlist",
@@ -477,26 +490,26 @@ async fn analyze_playlist(url: String, app: tauri::AppHandle) -> Result<Vec<Play
             "null",
             parsed.as_str(),
         ])
-        .kill_on_drop(true)
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
+        .stderr(Stdio::null());
+    let mut child = state
+        .tools
+        .spawn(command)
         .map_err(|_| "yt-dlp is unavailable")?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let mut stdout = child
-        .stdout
-        .take()
+        .take_stdout()
         .ok_or("Could not read playlist")?
         .take(8_000_001);
     let mut bytes = Vec::new();
     let read = tokio::time::timeout_at(deadline, stdout.read_to_end(&mut bytes)).await;
     if !matches!(read, Ok(Ok(_))) || bytes.len() > 8_000_000 {
-        let _ = child.kill().await;
+        child.kill().await;
         return Err("Playlist is too large or took too long to load".into());
     }
     if !matches!(tokio::time::timeout_at(deadline, child.wait()).await, Ok(Ok(status)) if status.success())
     {
-        let _ = child.kill().await;
+        child.kill().await;
         return Err("Could not load this playlist. It may be unavailable or private.".into());
     }
     let playlist: serde_json::Value =
@@ -694,7 +707,7 @@ async fn enqueue_download(
     .map_err(|e| e.to_string())?;
     let state = state.inner().clone();
     tokio::spawn(async move {
-        run_download(id, 1, url, selected, destination, app, state).await;
+        run_download(id, url, selected, destination, app, state).await;
     });
     Ok(job)
 }
@@ -704,6 +717,14 @@ async fn retry_job(
     id: String,
     app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
+) -> Result<Job, String> {
+    retry(id, app, state.inner().clone()).await
+}
+
+async fn retry<R: Runtime>(
+    id: String,
+    app: tauri::AppHandle<R>,
+    state: Arc<AppState>,
 ) -> Result<Job, String> {
     let job_id = Uuid::parse_str(&id).map_err(|_| "Invalid job ID")?;
     let row = sqlx::query_as::<_, (String, String, String)>(
@@ -718,8 +739,11 @@ async fn retry_job(
             "The saved destination is unavailable; select a new folder and analyze again".into(),
         );
     }
+    // Cancel and remove hold this lock while deleting partial files.
+    let cleanup = state.processes.lock().await;
     let updated = sqlx::query("UPDATE jobs SET attempt=attempt+CASE WHEN state='interrupted' THEN 0 ELSE 1 END,state='queued',error=NULL,path=NULL WHERE id=? AND state IN ('failed','canceled','interrupted')")
         .bind(&id).execute(&state.db).await.map_err(|e| e.to_string())?;
+    drop(cleanup);
     if updated.rows_affected() != 1 {
         return Err("This job is already being retried".into());
     }
@@ -730,18 +754,16 @@ async fn retry_job(
     .fetch_one(&state.db)
     .await
     .map_err(|e| e.to_string())?;
-    let attempt = job.attempt;
-    let state = state.inner().clone();
     tokio::spawn(async move {
-        run_download(job_id, attempt, row.0, selected, destination, app, state).await;
+        run_download(job_id, row.0, selected, destination, app, state).await;
     });
     Ok(job)
 }
 
-async fn set_state(
+async fn set_state<R: Runtime>(
     id: Uuid,
     next: JobState,
-    app: &tauri::AppHandle,
+    app: &tauri::AppHandle<R>,
     state: &AppState,
     path: Option<String>,
     error: Option<String>,
@@ -774,19 +796,23 @@ async fn set_state(
     }
 }
 
-async fn run_download(
+async fn run_download<R: Runtime>(
     id: Uuid,
-    attempt: i64,
     url: String,
     selected: MediaFormat,
     destination: PathBuf,
-    app: tauri::AppHandle,
+    app: tauri::AppHandle<R>,
     state: Arc<AppState>,
 ) {
     let _permit = match state.slots.acquire().await {
         Ok(v) => v,
         Err(_) => return,
     };
+    // Jobs left queued or active at exit are picked up on the next launch.
+    if state.tools.is_closing() {
+        return;
+    }
+    let _running = Running::start(&state.running);
     let queued = sqlx::query_scalar::<_, String>("SELECT state FROM jobs WHERE id=?")
         .bind(id.to_string())
         .fetch_optional(&state.db)
@@ -849,22 +875,23 @@ async fn run_download(
         state.processes.lock().await.remove(&id);
         return;
     }
-    let staging = destination
-        .join(".streamvault-staging")
-        .join(format!("{id}-{attempt}"));
-    if let Err(e) = ensure_staging_directory(&staging).await {
-        state.processes.lock().await.remove(&id);
-        set_state(
-            id,
-            JobState::Failed,
-            &app,
-            &state,
-            None,
-            Some(format!("Cannot create destination: {e}")),
-        )
-        .await;
-        return;
-    }
+    // One folder per job, not per attempt, so a retry resumes the partial files.
+    let staging = match staging::create(&destination, id).await {
+        Ok(path) => path,
+        Err(e) => {
+            state.processes.lock().await.remove(&id);
+            set_state(
+                id,
+                JobState::Failed,
+                &app,
+                &state,
+                None,
+                Some(format!("Cannot create destination: {e}")),
+            )
+            .await;
+            return;
+        }
+    };
     let output = staging.join("media.%(ext)s");
     let selection = if selected.height.is_some() && selected.audio_codec.as_deref() == Some("none")
     {
@@ -891,16 +918,15 @@ async fn run_download(
             .arg("--ffmpeg-location")
             .arg(tool("ffmpeg", &app));
     }
-    let child = downloader
+    downloader
         .arg("-o")
         .arg(&output)
         .arg(&url)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn();
-    let mut child = match child {
+        .stderr(Stdio::piped());
+    let mut child = match state.tools.spawn(downloader) {
         Ok(child) => child,
+        Err(_) if state.tools.is_closing() => return,
         Err(_) => {
             state.processes.lock().await.remove(&id);
             set_state(
@@ -917,7 +943,7 @@ async fn run_download(
     };
     // Drain stderr while the process runs. Keep only a short tail so a noisy
     // extractor cannot consume unbounded memory or block on a full pipe.
-    let stderr = child.stderr.take().map(|mut stderr| {
+    let stderr = child.take_stderr().map(|mut stderr| {
         tokio::spawn(async move {
             let mut chunk = [0_u8; 1024];
             let mut tail = Vec::new();
@@ -932,7 +958,7 @@ async fn run_download(
             tail
         })
     });
-    let stdout = child.stdout.take();
+    let stdout = child.take_stdout();
     if let Some(mut stdout) = stdout {
         let app_progress = app.clone();
         let state_progress = state.clone();
@@ -991,12 +1017,16 @@ async fn run_download(
     let status = tokio::select! {
         result = child.wait() => result,
         _ = cancel_rx => {
-            let _ = child.kill().await;
-            state.processes.lock().await.remove(&id);
+            child.kill().await;
+            staging::remove(&destination, id).await;
             set_state(id, JobState::Canceled, &app, &state, None, None).await;
             return;
         }
     };
+    // Tools were stopped by application exit, not by a download problem.
+    if state.tools.is_closing() && !matches!(status, Ok(ref exit) if exit.success()) {
+        return;
+    }
     state.processes.lock().await.remove(&id);
     let current = sqlx::query_scalar::<_, String>("SELECT state FROM jobs WHERE id=?")
         .bind(id.to_string())
@@ -1006,6 +1036,11 @@ async fn run_download(
         return;
     }
     if !status.is_ok_and(|s| s.success()) {
+        // Keep partial downloads for a retry, but not inputs that failed to merge:
+        // resuming those would repeat the same failure.
+        if matches!(current, Ok(Some(ref v)) if v == "processing") {
+            staging::remove(&destination, id).await;
+        }
         // Persist a readable diagnosis without storing media URLs or tokens
         // that the downloader may include in its raw error output.
         let mut message = "Download process failed".to_owned();
@@ -1056,6 +1091,7 @@ async fn run_download(
         }
     }
     if media_files.len() != 1 {
+        staging::remove(&destination, id).await;
         set_state(
             id,
             JobState::Failed,
@@ -1128,6 +1164,11 @@ async fn run_download(
         }
     });
     if !verified {
+        if state.tools.is_closing() {
+            return;
+        }
+        // yt-dlp would skip an existing finished file and fail here again.
+        staging::remove(&destination, id).await;
         set_state(
             id,
             JobState::Failed,
@@ -1196,9 +1237,6 @@ async fn run_download(
     }
     match publish_verified(&source, &final_path).await {
         Ok(()) => {
-            fill_file_details(&state.db, &app, &id.to_string(), &final_path, false).await;
-            let _ = tokio::fs::remove_file(&source).await;
-            let _ = tokio::fs::remove_dir_all(&staging).await;
             set_state(
                 id,
                 JobState::Completed,
@@ -1208,6 +1246,8 @@ async fn run_download(
                 None,
             )
             .await;
+            staging::remove(&destination, id).await;
+            fill_file_details(&state, &app, &id.to_string(), &final_path, false).await;
         }
         Err(e) => {
             set_state(
@@ -1230,14 +1270,37 @@ async fn cancel_job(
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
     let uid = Uuid::parse_str(&id).map_err(|_| "Invalid job ID")?;
-    if let Some(cancel) = state.processes.lock().await.remove(&uid) {
+    cancel(uid, &app, &state).await
+}
+
+async fn cancel<R: Runtime>(
+    id: Uuid,
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+) -> Result<(), String> {
+    let mut processes = state.processes.lock().await;
+    if let Some(cancel) = processes.remove(&id) {
+        // The download task stops its tools, removes partial files, then reports.
         let _ = cancel.send(());
-    } else {
-        if !set_state(uid, JobState::Canceled, &app, &state, None, None).await {
-            return Err("This job cannot be canceled in its current state".into());
-        }
+        return Ok(());
     }
+    if !set_state(id, JobState::Canceled, app, state, None, None).await {
+        return Err("This job cannot be canceled in its current state".into());
+    }
+    // A queued retry can still own files from its previous attempt.
+    remove_staging(id, state).await;
     Ok(())
+}
+
+async fn remove_staging(id: Uuid, state: &AppState) {
+    if let Ok(Some(Some(destination))) =
+        sqlx::query_scalar::<_, Option<String>>("SELECT destination FROM jobs WHERE id=?")
+            .bind(id.to_string())
+            .fetch_optional(&state.db)
+            .await
+    {
+        staging::remove(Path::new(&destination), id).await;
+    }
 }
 
 #[tauri::command]
@@ -1246,19 +1309,79 @@ async fn remove_history(
     app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    Uuid::parse_str(&id).map_err(|_| "Invalid job ID")?;
-    let deleted = sqlx::query(
-        "DELETE FROM jobs WHERE id=? AND state IN ('completed','failed','canceled','interrupted')",
+    let uid = Uuid::parse_str(&id).map_err(|_| "Invalid job ID")?;
+    remove_record(uid, &app, &state).await
+}
+
+async fn remove_record<R: Runtime>(
+    id: Uuid,
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+) -> Result<(), String> {
+    let _cleanup = state.processes.lock().await;
+    let destination = sqlx::query_scalar::<_, Option<String>>(
+        "DELETE FROM jobs WHERE id=? AND state IN ('completed','failed','canceled','interrupted') RETURNING destination",
     )
-    .bind(&id)
-    .execute(&state.db)
+    .bind(id.to_string())
+    .fetch_optional(&state.db)
     .await
-    .map_err(|e| e.to_string())?;
-    if deleted.rows_affected() != 1 {
-        return Err("Only finished or interrupted jobs can be removed from history".into());
+    .map_err(|e| e.to_string())?
+    .ok_or("Only finished or interrupted jobs can be removed from history")?;
+    if let Some(destination) = destination {
+        staging::remove(Path::new(&destination), id).await;
     }
-    let _ = app.emit("job-state-changed", id);
+    let _ = app.emit("job-state-changed", id.to_string());
     Ok(())
+}
+
+/// Removes partial files that no failed, interrupted or queued job can still use.
+async fn sweep_staging(db: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
+    let destinations = sqlx::query_scalar::<_, String>(
+        "SELECT destination FROM jobs WHERE destination IS NOT NULL UNION SELECT destination FROM preferences",
+    )
+    .fetch_all(db)
+    .await?;
+    let resumable = sqlx::query_as::<_, (String, i64)>(
+        "SELECT id,attempt FROM jobs WHERE state NOT IN ('completed','canceled')",
+    )
+    .fetch_all(db)
+    .await?;
+    let destinations: HashSet<_> = destinations.into_iter().map(PathBuf::from).collect();
+    let resumable = resumable
+        .into_iter()
+        .filter_map(|(id, attempt)| Some((Uuid::parse_str(&id).ok()?, attempt)))
+        .collect();
+    staging::sweep(&destinations, &resumable).await;
+    Ok(())
+}
+
+/// Closing the window ends the app, so ask first while downloads are running.
+fn confirm_close(window: &tauri::Window, api: &tauri::CloseRequestApi) {
+    let state = window.state::<Arc<AppState>>().inner().clone();
+    if state.running.load(Ordering::SeqCst) == 0 {
+        return;
+    }
+    api.prevent_close();
+    if state.close_prompt.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = window.app_handle().clone();
+    window
+        .dialog()
+        .message("Downloads are still running. If you quit now they will stop, and you can retry them next time.")
+        .title("Quit StreamVault?")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Quit".into(),
+            "Keep downloading".into(),
+        ))
+        .parent(window)
+        .show(move |quit| {
+            state.close_prompt.store(false, Ordering::SeqCst);
+            if quit {
+                app.exit(0);
+            }
+        });
 }
 
 pub fn run() {
@@ -1286,30 +1409,42 @@ pub fn run() {
             .bind(dest.to_string_lossy().into_owned()).execute(&db).await?;
           sqlx::query("UPDATE jobs SET state='interrupted' WHERE state IN ('downloading','processing','verifying')").execute(&db).await?;
           sqlx::query("UPDATE jobs SET state='interrupted' WHERE state='queued' AND (format_json IS NULL OR destination IS NULL)").execute(&db).await?;
+          // Before any download starts, so nothing in use can be removed.
+          if sweep_staging(&db).await.is_err() { tracing::warn!("Could not check for leftover partial files"); }
           Ok::<_, Box<dyn std::error::Error>>(db)
         })?;
-        let state = Arc::new(AppState { db: db.clone(), data_dir: data, analyses: Mutex::new(HashMap::new()), processes: Mutex::new(HashMap::new()), slots: Semaphore::new(2), transfers: Mutex::new(HashMap::new()) });
+        let state = Arc::new(AppState::new(db.clone(), data));
         app.manage(state.clone());
-        let details_db = db.clone();
+        let details_state = state.clone();
         let details_app = app.handle().clone();
         tauri::async_runtime::spawn(async move {
             let old = sqlx::query_as::<_, (String, String)>("SELECT id,path FROM jobs WHERE state='completed' AND path IS NOT NULL AND (details_checked=0 OR (channel IS NULL AND details_checked=1))")
-                .fetch_all(&details_db).await.unwrap_or_default();
-            for (id,path) in old { fill_file_details(&details_db, &details_app, &id, Path::new(&path), true).await; }
+                .fetch_all(&details_state.db).await.unwrap_or_default();
+            for (id,path) in old { fill_file_details(&details_state, &details_app, &id, Path::new(&path), true).await; }
         });
         let handle = app.handle().clone();
         tauri::async_runtime::spawn(async move {
-            let pending = sqlx::query_as::<_, (String, String, String, String, i64)>(
-                "SELECT id,url,format_json,destination,attempt FROM jobs WHERE state='queued' AND format_json IS NOT NULL AND destination IS NOT NULL ORDER BY created_at"
+            let pending = sqlx::query_as::<_, (String, String, String, String)>(
+                "SELECT id,url,format_json,destination FROM jobs WHERE state='queued' AND format_json IS NOT NULL AND destination IS NOT NULL ORDER BY created_at"
             ).fetch_all(&db).await.unwrap_or_default();
-            for (id, url, format_json, destination, attempt) in pending {
+            for (id, url, format_json, destination) in pending {
                 if let (Ok(id), Ok(format)) = (Uuid::parse_str(&id), serde_json::from_str::<MediaFormat>(&format_json)) {
                     let state = state.clone();
                     let handle = handle.clone();
-                    tokio::spawn(async move { run_download(id, attempt, url, format, PathBuf::from(destination), handle, state).await; });
+                    tokio::spawn(async move { run_download(id, url, format, PathBuf::from(destination), handle, state).await; });
                 }
             }
         });
         Ok(())
-    }).invoke_handler(tauri::generate_handler![supports_in_app_updates, engine_status, analyze_media, list_jobs, get_settings, update_quality, analyze_playlist, pick_destination, open_file, reveal_file, enqueue_download, cancel_job, retry_job, remove_history]).run(tauri::generate_context!()).expect("Tauri startup failed");
+    }).on_window_event(|window, event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event { confirm_close(window, api); }
+    }).invoke_handler(tauri::generate_handler![supports_in_app_updates, engine_status, analyze_media, list_jobs, get_settings, update_quality, analyze_playlist, pick_destination, open_file, reveal_file, enqueue_download, cancel_job, retry_job, remove_history]).build(tauri::generate_context!()).expect("Tauri startup failed")
+    .run(|app, event| {
+        if let tauri::RunEvent::Exit = event {
+            if let Some(state) = app.try_state::<Arc<AppState>>() { state.tools.shut_down(); }
+        }
+    });
 }
+
+#[cfg(test)]
+mod tests;
