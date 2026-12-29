@@ -268,3 +268,17 @@ The package workflow now validates key length and base64 immediately after
 Python setup, before downloading/building tools, and reports only the length.
 The owner must replace the GitHub repository secret with the exact private-key
 contents; no key material is logged.
+
+### 2026-12-29 — Cancel, shutdown and partial-file cleanup
+
+Cancel and timeouts killed only the parent yt-dlp process; the packaged binary
+does its work in a child, which kept downloading. Tools now run as supervised
+process trees. Closing the window during downloads asks first, and exit stops all
+tools. Partial files use one directory per job, so retry resumes, and are removed
+on cancel, success, record removal, and at startup when no job can use them.
+
+Validation on Linux: desktop tests cover cancel, resume, failed verification,
+shutdown and cleanup using scripted tools. The packaged yt-dlp stopped completely
+when killed through the new code. The Windows job-object module passed Clippy for
+the Windows target but has not run on Windows. The close prompt has not been
+exercised in a real window.
