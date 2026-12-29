@@ -300,3 +300,20 @@ Validation: frontend and Rust tests and Clippy passed. A headless Chrome run aga
 a fake backend covered the question, preview, partial selection, expired analysis,
 canceled reading, and unavailable audio. It caught one Enter press both opening and
 answering the question. Real sites and the desktop window have not been exercised.
+
+### 2026-12-29 — Private redirects and clearer errors
+
+- A public link could redirect yt-dlp to a device on the user's own network. All
+  yt-dlp traffic now passes through a local gateway that checks every connection.
+  See `docs/SECURITY.md` for its rules and limits.
+- Failures now say what happened and what to do, for example sign-in required, full
+  disk, unsupported link, or blocked website. Failed downloads show the reason in the
+  list without expanding the row.
+- Database and internal errors are logged instead of shown.
+
+Validation on Linux: Rust and frontend tests and Clippy passed. The packaged yt-dlp ran
+through the app's download code against a local server: direct, redirected, segmented
+and merged downloads completed; a redirect and a segment list pointing to a second
+local address were refused, and that server received no requests. Without the gateway
+the same redirect was followed. HTTPS worked against one public page. Not exercised:
+real video sites, a real system proxy, the desktop window, Windows and macOS.

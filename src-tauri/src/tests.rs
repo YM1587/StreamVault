@@ -21,8 +21,7 @@ mod lifecycle {
     }
 
     fn script(folder: &Path, name: &str, body: &str) {
-        let find_output =
-            r#"while [ $# -gt 0 ]; do [ "$1" = -o ] && dir=$(dirname "$2"); shift; done"#;
+        let find_output = r#"while [ $# -gt 0 ]; do [ "$1" = -o ] && dir=$(dirname "$2"); [ "$1" = --proxy ] && proxy=$2; shift; done"#;
         let path = folder.join("tools").join(name);
         // Replace rather than rewrite: a script that is still running stays intact.
         let _ = std::fs::remove_file(&path);
@@ -175,6 +174,22 @@ mod lifecycle {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         panic!("partial files were left behind");
+    }
+
+    #[tokio::test]
+    async fn downloads_go_through_the_gateway_and_explain_a_private_redirect() {
+        // As yt-dlp does after a redirect, ask the proxy for the next address.
+        let test = Harness::new(
+            r#"curl -s --noproxy "" --proxy "$proxy" http://192.168.1.1/secret; echo "ERROR: HTTP Error 403: Forbidden" >&2; exit 1"#,
+        )
+        .await;
+        test.start().await.unwrap();
+        assert_eq!(test.job_state().await, "failed");
+        let error: String = sqlx::query_scalar("SELECT error FROM jobs")
+            .fetch_one(&test.state.db)
+            .await
+            .unwrap();
+        assert_eq!(error, failure::PRIVATE_ADDRESS);
     }
 
     #[tokio::test]

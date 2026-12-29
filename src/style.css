@@ -148,3 +148,4 @@ button[aria-pressed=true]{background:var(--acbg)}
 .preview-list label{display:flex;align-items:center;gap:10px;margin:0;padding:8px 10px;font-size:12px;font-weight:400;color:var(--tx);cursor:pointer}.preview-list label:hover{background:var(--hov)}
 .preview-list label span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.preview-list small{color:var(--mut)}
 .preview-list input{accent-color:var(--ac)}
+.job-error{display:block;font-size:11px;margin-top:5px;color:var(--err)}.row-media .job-error{white-space:normal;overflow-wrap:anywhere;line-height:1.5}

@@ -40,14 +40,14 @@ function ActionMenu({ job, actions }: { job: Job; actions: JobActions }) {
   </div>}</div>;
 }
 function Description({ job }: { job: Job }) {
-  return <><small className="file-details">{mediaDetails(job)}</small><small className="channel-name">{job.channel||'Unknown channel'}{job.playlist_name?` · ${job.playlist_name}`:''}</small></>;
+  return <><small className="file-details">{mediaDetails(job)}</small><small className="channel-name">{job.channel||'Unknown channel'}{job.playlist_name?` · ${job.playlist_name}`:''}</small>{job.state==='failed'&&job.error&&<small className="job-error">{job.error}</small>}</>;
 }
 function DownloadRow({ job, actions }: { job: Job; actions: JobActions }) {
   const [expanded,setExpanded]=useState(false);
   return <div className="download-entry"><div className="media-download-row">
     <button className="row-media" onClick={()=>setExpanded(!expanded)} aria-expanded={expanded}><JobCover title={job.title}/><span><strong title={job.title}>{job.title}</strong><Description job={job}/></span><ChevronDown className={expanded?'rotated':''} size={14}/></button>
     <Transfer job={job} progress={actions.progress[job.id]||job.transfer}/><ActionMenu job={job} actions={actions}/>
-  </div>{expanded&&<div className="row-details"><div><span className="label">Saved file</span><span className="mono">{job.path||'Not saved yet'}</span></div><div><span className="label">Added</span><span>{new Date(`${job.created_at}Z`).toLocaleString()}</span></div>{job.error&&<div><span className="label">Error</span><span>{job.error}</span></div>}</div>}</div>;
+  </div>{expanded&&<div className="row-details"><div><span className="label">Saved file</span><span className="mono">{job.path||'Not saved yet'}</span></div><div><span className="label">Added</span><span>{new Date(`${job.created_at}Z`).toLocaleString()}</span></div></div>}</div>;
 }
 function Empty({ onNew }: { onNew: () => void }) { return <div className="work-empty"><strong>No matching media</strong><button className="button" onClick={onNew}><Plus size={14}/>New Download</button></div>; }
 export function WorkViews({ page, jobs, actions, onNew }: { page: WorkPage; jobs: Job[]; actions: JobActions; onNew: () => void }) {

@@ -3,6 +3,7 @@ import { mediaClient, type MediaInfo, type PlaylistItem, type Selection } from '
 import type { LinkKind } from '../services/linkKind';
 import { formatDuration, selectionSummary } from '../services/mediaDisplay';
 import { JobCover } from './WorkViews';
+import { errorText } from '../services/errorText';
 
 export type Preview =
   | { kind: 'choose' }
@@ -44,7 +45,7 @@ function VideoPreview({ media, quality, disabled, onDownload, onCancel }: Props 
     let current = true;
     mediaClient.previewSelection(media.analysis_id, quality)
       .then(selection => { if (current) setResult({ quality, selection }); })
-      .catch(error => { if (current) setResult({ quality, error: String(error) }); });
+      .catch(error => { if (current) setResult({ quality, error: errorText(error) }); });
     return () => { current = false; };
   }, [media.analysis_id, quality]);
   const shown = result?.quality === quality ? result : null;

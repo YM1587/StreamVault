@@ -1,6 +1,10 @@
+mod failure;
+mod gateway;
 mod media_details;
 mod process;
 mod staging;
+use failure::{explain, storage, NO_DOWNLOADER};
+use gateway::Gateway;
 use media_details::{MediaDetails, TransferProgress};
 use process::Supervisor;
 use std::{
@@ -35,8 +39,11 @@ const ANALYSIS_TEMPLATE: &str = concat!(
     "{\"title\": %(title)j, \"duration\": %(duration)j, ",
     "\"channel\": %(channel,uploader)j, \"channel_id\": %(channel_id,uploader_id)j, ",
     "\"formats\": %(formats.:.{format_id,width,height,fps,vcodec,acodec,ext,",
-    "filesize,filesize_approx,dynamic_range,tbr,has_drm})j}"
+    "filesize,filesize_approx,dynamic_range,tbr,has_drm,protocol})j}"
 );
+
+// The same rule as supported_protocol, for yt-dlp's own choice of audio.
+const PROTOCOLS: &str = "[protocol~='^(http|m3u8|ism|f4m|mhtml)']";
 
 struct AppState {
     db: sqlx::SqlitePool,
@@ -144,15 +151,91 @@ fn tool_command<R: Runtime>(name: &str, app: &tauri::AppHandle<R>) -> Command {
     }
 }
 
-fn media_downloader<R: Runtime>(app: &tauri::AppHandle<R>) -> Command {
+/// Requires a gateway, so no yt-dlp command can reach the network unchecked.
+fn media_downloader<R: Runtime>(app: &tauri::AppHandle<R>, gateway: &Gateway) -> Command {
     let mut command = tool_command("yt-dlp", app);
     let runtime = if cfg!(debug_assertions) {
         "node".to_owned()
     } else {
         format!("node:{}", tool("node", app).to_string_lossy())
     };
-    command.arg("--js-runtimes").arg(runtime);
     command
+        .args(["--ignore-config", "--js-runtimes", &runtime, "--proxy"])
+        .arg(gateway.url())
+        // yt-dlp passes the proxy on to FFmpeg, which would skip it for these hosts.
+        .env_remove("no_proxy")
+        .env_remove("NO_PROXY");
+    command
+}
+
+/// Checks a link and opens a gateway for the tool that will read it.
+async fn open_gateway(url: &str) -> Result<(url::Url, Gateway), String> {
+    let checked = validate_url(url);
+    #[cfg(debug_assertions)]
+    if checked.is_err()
+        && matches!(std::env::var("STREAMVAULT_ALLOW_LOCAL_FIXTURE"), Ok(value) if value == "1")
+    {
+        if let Ok(fixture) = validate_fixture_url(url) {
+            let gateway = start_gateway(Some(&fixture)).await?;
+            return Ok((fixture, gateway));
+        }
+    }
+    let parsed = checked.map_err(|error| error.to_string())?;
+    Ok((parsed, start_gateway(None).await?))
+}
+
+async fn start_gateway(fixture: Option<&url::Url>) -> Result<Gateway, String> {
+    Gateway::start(fixture).await.map_err(|error| {
+        tracing::error!(%error, "Could not start the gateway");
+        "StreamVault could not prepare a connection. Restart the app, then try again.".into()
+    })
+}
+
+/// Tools can use other protocols without going through the gateway.
+fn supported_protocol(protocol: Option<&str>) -> bool {
+    protocol.is_none_or(|name| {
+        ["http", "m3u8", "ism", "f4m", "mhtml"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+    })
+}
+
+/// Reads what yt-dlp prints about a link, or explains why it could not.
+async fn read_link(
+    tools: &Supervisor,
+    mut command: Command,
+    gateway: &Gateway,
+    seconds: u64,
+    too_large: &str,
+    failed: &str,
+) -> Result<serde_json::Value, String> {
+    const LIMIT: u64 = 8_000_000;
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = tools.spawn(command).map_err(|_| NO_DOWNLOADER)?;
+    let errors = child.collect_errors();
+    let mut stdout = child.take_stdout().ok_or(NO_DOWNLOADER)?.take(LIMIT + 1);
+    let mut bytes = Vec::new();
+    let finished = tokio::time::timeout(Duration::from_secs(seconds), async {
+        let read = stdout.read_to_end(&mut bytes).await;
+        if read.is_err() || bytes.len() as u64 > LIMIT {
+            return false;
+        }
+        child.wait().await.is_ok_and(|status| status.success())
+    })
+    .await;
+    if matches!(finished, Ok(true)) {
+        return serde_json::from_slice(&bytes).map_err(|_| failed.into());
+    }
+    child.kill().await;
+    if bytes.len() as u64 > LIMIT {
+        return Err(too_large.into());
+    }
+    let otherwise = if finished.is_err() {
+        "The website took too long to answer. Check your internet connection, then try again."
+    } else {
+        failed
+    };
+    Err(explain(&errors.text().await, gateway.problem(), otherwise))
 }
 
 async fn bounded_json(
@@ -207,9 +290,9 @@ async fn fill_file_details<R: Runtime>(
                 .fetch_optional(db)
                 .await
         {
-            if validate_url(&url).is_ok() {
-                let mut extractor = media_downloader(app);
-                extractor.args(["--ignore-config", "--no-playlist", "--skip-download", "--print", "{\"channel\": %(channel,uploader)j, \"channel_id\": %(channel_id,uploader_id)j}", "--output-na-placeholder", "null", &url]);
+            if let Ok((_, gateway)) = open_gateway(&url).await {
+                let mut extractor = media_downloader(app, &gateway);
+                extractor.args(["--no-playlist", "--skip-download", "--print", "{\"channel\": %(channel,uploader)j, \"channel_id\": %(channel_id,uploader_id)j}", "--output-na-placeholder", "null", &url]);
                 if let Some(source) = bounded_json(&state.tools, extractor, 30, 16_000).await {
                     let _ = sqlx::query(
                         "UPDATE jobs SET channel=?,channel_id=?,details_checked=2 WHERE id=?",
@@ -326,59 +409,27 @@ async fn analyze_media(
     app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<MediaInfo, String> {
-    let parsed = match validate_url(&url) {
-        Ok(parsed) => parsed,
-        Err(error) => {
-            #[cfg(debug_assertions)]
-            if matches!(std::env::var("STREAMVAULT_ALLOW_LOCAL_FIXTURE"), Ok(value) if value == "1")
-            {
-                validate_fixture_url(&url).map_err(|e| e.to_string())?
-            } else {
-                return Err(error.to_string());
-            }
-            #[cfg(not(debug_assertions))]
-            return Err(error.to_string());
-        }
-    };
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
-    let mut command = media_downloader(&app);
-    command
-        .args([
-            "--ignore-config",
-            "--no-playlist",
-            "--print",
-            ANALYSIS_TEMPLATE,
-            "--output-na-placeholder",
-            "null",
-            "--skip-download",
-            "--no-warnings",
-            parsed.as_str(),
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = state
-        .tools
-        .spawn(command)
-        .map_err(|_| "yt-dlp is unavailable".to_string())?;
-    let stdout = child.take_stdout().ok_or("Could not read media metadata")?;
-    let mut limited = stdout.take(8_000_001);
-    let mut metadata = Vec::new();
-    let read = tokio::time::timeout_at(deadline, limited.read_to_end(&mut metadata)).await;
-    if metadata.len() > 8_000_000 {
-        child.kill().await;
-        return Err("Video details exceed StreamVault's 8 MB analysis limit. This is unrelated to the video's duration or download size.".into());
-    }
-    if !matches!(read, Ok(Ok(_))) {
-        child.kill().await;
-        return Err("Media analysis timed out or failed".into());
-    }
-    let status = tokio::time::timeout_at(deadline, child.wait()).await;
-    if !matches!(status, Ok(Ok(exit)) if exit.success()) {
-        child.kill().await;
-        return Err("Media analysis failed. The source may be unsupported or restricted.".into());
-    }
-    let v: serde_json::Value =
-        serde_json::from_slice(&metadata).map_err(|_| "Invalid media metadata".to_string())?;
+    let (parsed, gateway) = open_gateway(&url).await?;
+    let mut command = media_downloader(&app, &gateway);
+    command.args([
+        "--no-playlist",
+        "--print",
+        ANALYSIS_TEMPLATE,
+        "--output-na-placeholder",
+        "null",
+        "--skip-download",
+        "--no-warnings",
+        parsed.as_str(),
+    ]);
+    let v = read_link(
+        &state.tools,
+        command,
+        &gateway,
+        30,
+        "Video details exceed StreamVault's 8 MB analysis limit. This is unrelated to the video's duration or download size.",
+        "StreamVault could not read this link. The website may be unsupported, or the media may be restricted.",
+    )
+    .await?;
     let formats: Vec<MediaFormat> = v["formats"]
         .as_array()
         .map(|items| {
@@ -388,6 +439,7 @@ async fn analyze_media(
                 .filter_map(|f| {
                     let id = f["format_id"].as_str()?.to_string();
                     if !safe_format_id(&id)
+                        || !supported_protocol(f["protocol"].as_str())
                         || f.get("has_drm")
                             .is_some_and(|flag| !flag.is_null() && flag.as_bool() != Some(false))
                     {
@@ -454,16 +506,16 @@ async fn preview_selection(
     let analyses = state.analyses.lock().await;
     let (_, info, _) = analyses
         .get(&analysis_id)
-        .ok_or("Analysis expired; analyze the URL again")?;
+        .ok_or("Analysis expired. Add the link again.")?;
     describe_selection(&info.formats, &quality)
-        .ok_or_else(|| "No format is available for this quality".into())
+        .ok_or_else(|| "This link has nothing to download in the chosen format.".into())
 }
 
 #[tauri::command]
 async fn list_jobs(state: State<'_, Arc<AppState>>) -> Result<Vec<Job>, String> {
     let mut jobs = sqlx::query_as::<_, Job>(
         "SELECT id,title,state,path,error,created_at,attempt,channel,channel_id,playlist_name,playlist_url,details_json FROM jobs ORDER BY created_at DESC LIMIT 500",
-    ).fetch_all(&state.db).await.map_err(|e| e.to_string())?;
+    ).fetch_all(&state.db).await.map_err(storage)?;
     let transfers = state.transfers.lock().await;
     for job in &mut jobs {
         job.details = job
@@ -490,52 +542,35 @@ async fn analyze_playlist(
     app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<PlaylistItem>, String> {
-    let parsed = validate_url(&url).map_err(|e| e.to_string())?;
-    let mut command = media_downloader(&app);
-    command
-        .args([
-            "--ignore-config",
-            "--yes-playlist",
-            "--flat-playlist",
-            "--playlist-end",
-            "501",
-            "--skip-download",
-            "--print",
-            "playlist:{\"title\": %(title)j, \"entries\": %(entries.:.{url,title,webpage_url,duration})j}",
-            "--output-na-placeholder",
-            "null",
-            parsed.as_str(),
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = state
-        .tools
-        .spawn(command)
-        .map_err(|_| "yt-dlp is unavailable")?;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    let mut stdout = child
-        .take_stdout()
-        .ok_or("Could not read playlist")?
-        .take(8_000_001);
-    let mut bytes = Vec::new();
-    let read = tokio::time::timeout_at(deadline, stdout.read_to_end(&mut bytes)).await;
-    if !matches!(read, Ok(Ok(_))) || bytes.len() > 8_000_000 {
-        child.kill().await;
-        return Err("Playlist is too large or took too long to load".into());
-    }
-    if !matches!(tokio::time::timeout_at(deadline, child.wait()).await, Ok(Ok(status)) if status.success())
-    {
-        child.kill().await;
-        return Err("Could not load this playlist. It may be unavailable or private.".into());
-    }
-    let playlist: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|_| "Invalid playlist response")?;
-    let entries = playlist["entries"]
-        .as_array()
-        .ok_or("Invalid playlist entries")?;
+    let (parsed, gateway) = open_gateway(&url).await?;
+    let mut command = media_downloader(&app, &gateway);
+    command.args([
+        "--yes-playlist",
+        "--flat-playlist",
+        "--playlist-end",
+        "501",
+        "--skip-download",
+        "--print",
+        "playlist:{\"title\": %(title)j, \"entries\": %(entries.:.{url,title,webpage_url,duration})j}",
+        "--output-na-placeholder",
+        "null",
+        parsed.as_str(),
+    ]);
+    const FAILED: &str =
+        "StreamVault could not load this playlist. It may be unavailable or private.";
+    let playlist = read_link(
+        &state.tools,
+        command,
+        &gateway,
+        60,
+        "This playlist is too large to load.",
+        FAILED,
+    )
+    .await?;
+    let entries = playlist["entries"].as_array().ok_or(FAILED)?;
     let playlist_name = playlist["title"].as_str().unwrap_or("Playlist");
     if entries.len() > 500 {
-        return Err("This playlist exceeds the current limit of 500 items".into());
+        return Err("This playlist has more than 500 videos, which is the most StreamVault can add at once.".into());
     }
     let items: Vec<_> = entries
         .iter()
@@ -556,7 +591,7 @@ async fn analyze_playlist(
         })
         .collect();
     if items.is_empty() {
-        return Err("No videos found. Enter a playlist link.".into());
+        return Err("No videos were found. Check that this is a playlist link.".into());
     }
     Ok(items)
 }
@@ -568,7 +603,7 @@ async fn get_settings(state: State<'_, Arc<AppState>>) -> Result<Settings, Strin
     )
     .fetch_one(&state.db)
     .await
-    .map_err(|e| e.to_string())
+    .map_err(storage)
 }
 
 #[tauri::command]
@@ -583,7 +618,7 @@ async fn update_quality(
         .bind(quality)
         .execute(&state.db)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(storage)?;
     get_settings(state).await
 }
 
@@ -616,7 +651,7 @@ async fn pick_destination(
         .bind(&value)
         .execute(&state.db)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(storage)?;
     Ok(Some(value))
 }
 
@@ -626,7 +661,7 @@ async fn completed_path(id: &str, state: &AppState) -> Result<PathBuf, String> {
             .bind(id)
             .fetch_optional(&state.db)
             .await
-            .map_err(|e| e.to_string())?
+            .map_err(storage)?
             .ok_or("Download record was not found")?;
     if row.0 != "completed" {
         return Err("The download has not completed".into());
@@ -681,13 +716,13 @@ async fn enqueue_download(
         .await
         .get(&analysis_id)
         .cloned()
-        .ok_or("Analysis expired; analyze the URL again")?;
+        .ok_or("Analysis expired. Add the link again.")?;
     if created_at.elapsed() >= Duration::from_secs(600) {
-        return Err("Analysis expired; analyze the URL again".into());
+        return Err("Analysis expired. Add the link again.".into());
     }
     let selected = select_quality(&info.formats, &quality)
         .cloned()
-        .ok_or("No format is available for this quality")?;
+        .ok_or("This link has nothing to download in the chosen format.")?;
     let format_id = selected.id.clone();
     let id = Uuid::new_v4();
     let settings = sqlx::query_as::<_, Settings>(
@@ -695,7 +730,7 @@ async fn enqueue_download(
     )
     .fetch_one(&state.db)
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(storage)?;
     let destination = PathBuf::from(&settings.destination);
     let format_json = serde_json::to_string(&selected).map_err(|e| e.to_string())?;
     let initial_details = MediaDetails {
@@ -714,14 +749,14 @@ async fn enqueue_download(
     let details_json = serde_json::to_string(&initial_details).map_err(|e| e.to_string())?;
     sqlx::query("INSERT INTO jobs(id,title,url,format_id,state,created_at,destination,format_json,channel,channel_id,playlist_name,playlist_url,details_json) VALUES(?,?,?,?,?,datetime('now'),?,?,?,?,?,?,?)")
       .bind(id.to_string()).bind(&info.title).bind(&url).bind(&format_id).bind("queued")
-      .bind(&settings.destination).bind(format_json).bind(&info.channel).bind(&info.channel_id).bind(playlist_name).bind(playlist_url).bind(details_json).execute(&state.db).await.map_err(|e| e.to_string())?;
+      .bind(&settings.destination).bind(format_json).bind(&info.channel).bind(&info.channel_id).bind(playlist_name).bind(playlist_url).bind(details_json).execute(&state.db).await.map_err(storage)?;
     let job = sqlx::query_as::<_, Job>(
         "SELECT id,title,state,path,error,created_at,attempt,channel,channel_id,playlist_name,playlist_url,details_json FROM jobs WHERE id=?",
     )
     .bind(id.to_string())
     .fetch_one(&state.db)
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(storage)?;
     let state = state.inner().clone();
     tokio::spawn(async move {
         run_download(id, url, selected, destination, app, state).await;
@@ -743,26 +778,26 @@ async fn retry<R: Runtime>(
     app: tauri::AppHandle<R>,
     state: Arc<AppState>,
 ) -> Result<Job, String> {
-    let job_id = Uuid::parse_str(&id).map_err(|_| "Invalid job ID")?;
+    let job_id = Uuid::parse_str(&id).map_err(|_| "This download was not found.")?;
     let row = sqlx::query_as::<_, (String, String, String)>(
         "SELECT url,format_json,destination FROM jobs WHERE id=? AND format_json IS NOT NULL AND destination IS NOT NULL AND state IN ('failed','canceled','interrupted')"
-    ).bind(&id).fetch_optional(&state.db).await.map_err(|e| e.to_string())?
-        .ok_or("This job cannot be retried")?;
+    ).bind(&id).fetch_optional(&state.db).await.map_err(storage)?
+        .ok_or("This download cannot be retried. Add the link again.")?;
     let selected: MediaFormat = serde_json::from_str(&row.1)
-        .map_err(|_| "Stored format is invalid; analyze the source again")?;
+        .map_err(|_| "This download's saved details are damaged. Add the link again.")?;
     let destination = PathBuf::from(&row.2);
     if !destination.is_dir() {
         return Err(
-            "The saved destination is unavailable; select a new folder and analyze again".into(),
+            "The save folder is missing. Reconnect or restore it, then retry. To use another folder, add the link again.".into(),
         );
     }
     // Cancel and remove hold this lock while deleting partial files.
     let cleanup = state.processes.lock().await;
     let updated = sqlx::query("UPDATE jobs SET attempt=attempt+CASE WHEN state='interrupted' THEN 0 ELSE 1 END,state='queued',error=NULL,path=NULL WHERE id=? AND state IN ('failed','canceled','interrupted')")
-        .bind(&id).execute(&state.db).await.map_err(|e| e.to_string())?;
+        .bind(&id).execute(&state.db).await.map_err(storage)?;
     drop(cleanup);
     if updated.rows_affected() != 1 {
-        return Err("This job is already being retried".into());
+        return Err("This download is already being retried.".into());
     }
     let job = sqlx::query_as::<_, Job>(
         "SELECT id,title,state,path,error,created_at,attempt,channel,channel_id,playlist_name,playlist_url,details_json FROM jobs WHERE id=?",
@@ -770,7 +805,7 @@ async fn retry<R: Runtime>(
     .bind(&id)
     .fetch_one(&state.db)
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(storage)?;
     tokio::spawn(async move {
         run_download(job_id, row.0, selected, destination, app, state).await;
     });
@@ -840,24 +875,14 @@ async fn run_download<R: Runtime>(
     if !set_state(id, JobState::Downloading, &app, &state, None, None).await {
         return;
     }
-    #[cfg(debug_assertions)]
-    let source_allowed = validate_url(&url).is_ok()
-        || (matches!(std::env::var("STREAMVAULT_ALLOW_LOCAL_FIXTURE"), Ok(value) if value == "1")
-            && validate_fixture_url(&url).is_ok());
-    #[cfg(not(debug_assertions))]
-    let source_allowed = validate_url(&url).is_ok();
-    if !source_allowed {
-        set_state(
-            id,
-            JobState::Failed,
-            &app,
-            &state,
-            None,
-            Some("The saved source URL is no longer allowed; analyze it again".into()),
-        )
-        .await;
-        return;
-    }
+    // Kept until this function returns: dropping it cuts off the download.
+    let gateway = match open_gateway(&url).await {
+        Ok((_, gateway)) => gateway,
+        Err(message) => {
+            set_state(id, JobState::Failed, &app, &state, None, Some(message)).await;
+            return;
+        }
+    };
     if !matches!(tokio::fs::metadata(&destination).await, Ok(ref metadata) if metadata.is_dir()) {
         set_state(
             id,
@@ -865,7 +890,7 @@ async fn run_download<R: Runtime>(
             &app,
             &state,
             None,
-            Some("The saved destination is unavailable; restore it or analyze again with a new folder".into()),
+            Some("The save folder is missing. Reconnect or restore it, then retry. To use another folder, add the link again.".into()),
         )
         .await;
         return;
@@ -877,7 +902,7 @@ async fn run_download<R: Runtime>(
             &app,
             &state,
             None,
-            Some("Stored media format is invalid; analyze the source again".into()),
+            Some("This download's saved details are damaged. Add the link again.".into()),
         )
         .await;
         return;
@@ -903,22 +928,22 @@ async fn run_download<R: Runtime>(
                 &app,
                 &state,
                 None,
-                Some(format!("Cannot create destination: {e}")),
+                Some(failure::saving(&e)),
             )
             .await;
             return;
         }
     };
     let output = staging.join("media.%(ext)s");
+    let id_filter = format!("{}{PROTOCOLS}", selected.id);
     let selection = if selected.height.is_some() && selected.audio_codec.as_deref() == Some("none")
     {
-        format!("{}+bestaudio/{}", selected.id, selected.id)
+        format!("{id_filter}+bestaudio{PROTOCOLS}/{id_filter}")
     } else {
-        selected.id.clone()
+        id_filter
     };
-    let mut downloader = media_downloader(&app);
+    let mut downloader = media_downloader(&app, &gateway);
     downloader.args([
-        "--ignore-config",
         "--no-playlist",
         "--no-overwrites",
         "--continue",
@@ -952,29 +977,13 @@ async fn run_download<R: Runtime>(
                 &app,
                 &state,
                 None,
-                Some("yt-dlp is unavailable".into()),
+                Some(NO_DOWNLOADER.into()),
             )
             .await;
             return;
         }
     };
-    // Drain stderr while the process runs. Keep only a short tail so a noisy
-    // extractor cannot consume unbounded memory or block on a full pipe.
-    let stderr = child.take_stderr().map(|mut stderr| {
-        tokio::spawn(async move {
-            let mut chunk = [0_u8; 1024];
-            let mut tail = Vec::new();
-            while let Ok(count) = stderr.read(&mut chunk).await {
-                if count == 0 {
-                    break;
-                }
-                tail.extend_from_slice(&chunk[..count]);
-                let excess = tail.len().saturating_sub(4096);
-                tail.drain(..excess);
-            }
-            tail
-        })
-    });
+    let errors = child.collect_errors();
     let stdout = child.take_stdout();
     if let Some(mut stdout) = stdout {
         let app_progress = app.clone();
@@ -1058,22 +1067,11 @@ async fn run_download<R: Runtime>(
         if matches!(current, Ok(Some(ref v)) if v == "processing") {
             staging::remove(&destination, id).await;
         }
-        // Persist a readable diagnosis without storing media URLs or tokens
-        // that the downloader may include in its raw error output.
-        let mut message = "Download process failed".to_owned();
-        if let Some(reader) = stderr {
-            if let Ok(Ok(tail)) = tokio::time::timeout(Duration::from_secs(1), reader).await {
-                let stderr = String::from_utf8_lossy(&tail);
-                if let Some((_, response)) = stderr.rsplit_once("HTTP Error ") {
-                    if let Some(code) = response
-                        .get(..3)
-                        .filter(|code| code.bytes().all(|byte| byte.is_ascii_digit()))
-                    {
-                        message = format!("The media server rejected the download (HTTP {code}).");
-                    }
-                }
-            }
-        }
+        let message = explain(
+            &errors.text().await,
+            gateway.problem(),
+            "The download stopped unexpectedly. Retry it, or add the link again.",
+        );
         set_state(id, JobState::Failed, &app, &state, None, Some(message)).await;
         return;
     }
@@ -1089,7 +1087,9 @@ async fn run_download<R: Runtime>(
                 &app,
                 &state,
                 None,
-                Some("Output is missing".into()),
+                Some(
+                    "The website did not provide a complete media file. Retry the download.".into(),
+                ),
             )
             .await;
             return;
@@ -1115,7 +1115,7 @@ async fn run_download<R: Runtime>(
             &app,
             &state,
             None,
-            Some("Expected exactly one finished media file".into()),
+            Some("The website did not provide a complete media file. Retry the download.".into()),
         )
         .await;
         return;
@@ -1130,7 +1130,7 @@ async fn run_download<R: Runtime>(
             &app,
             &state,
             None,
-            Some("Output is missing or unsafe".into()),
+            Some("The website did not provide a complete media file. Retry the download.".into()),
         )
         .await;
         return;
@@ -1192,7 +1192,7 @@ async fn run_download<R: Runtime>(
             &app,
             &state,
             None,
-            Some("Output verification failed".into()),
+            Some("The downloaded file was damaged or did not match the chosen quality, so it was deleted. Retry the download.".into()),
         )
         .await;
         return;
@@ -1209,7 +1209,7 @@ async fn run_download<R: Runtime>(
             &app,
             &state,
             None,
-            Some("Output container is unsupported".into()),
+            Some("The website provided a file type that StreamVault does not support.".into()),
         )
         .await;
         return;
@@ -1227,7 +1227,7 @@ async fn run_download<R: Runtime>(
                 &app,
                 &state,
                 None,
-                Some("Download record is unavailable".into()),
+                Some("This download's saved details are missing. Add the link again.".into()),
             )
             .await;
             return;
@@ -1247,7 +1247,7 @@ async fn run_download<R: Runtime>(
             &app,
             &state,
             None,
-            Some("Destination file already exists".into()),
+            Some("A file with this name is already in the save folder. Move or rename it, then retry.".into()),
         )
         .await;
         return;
@@ -1273,7 +1273,7 @@ async fn run_download<R: Runtime>(
                 &app,
                 &state,
                 None,
-                Some(format!("Cannot save output: {e}")),
+                Some(failure::saving(&e)),
             )
             .await;
         }
@@ -1286,7 +1286,7 @@ async fn cancel_job(
     app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    let uid = Uuid::parse_str(&id).map_err(|_| "Invalid job ID")?;
+    let uid = Uuid::parse_str(&id).map_err(|_| "This download was not found.")?;
     cancel(uid, &app, &state).await
 }
 
@@ -1302,7 +1302,7 @@ async fn cancel<R: Runtime>(
         return Ok(());
     }
     if !set_state(id, JobState::Canceled, app, state, None, None).await {
-        return Err("This job cannot be canceled in its current state".into());
+        return Err("This download can no longer be canceled.".into());
     }
     // A queued retry can still own files from its previous attempt.
     remove_staging(id, state).await;
@@ -1326,7 +1326,7 @@ async fn remove_history(
     app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    let uid = Uuid::parse_str(&id).map_err(|_| "Invalid job ID")?;
+    let uid = Uuid::parse_str(&id).map_err(|_| "This download was not found.")?;
     remove_record(uid, &app, &state).await
 }
 
@@ -1342,8 +1342,8 @@ async fn remove_record<R: Runtime>(
     .bind(id.to_string())
     .fetch_optional(&state.db)
     .await
-    .map_err(|e| e.to_string())?
-    .ok_or("Only finished or interrupted jobs can be removed from history")?;
+    .map_err(storage)?
+    .ok_or("Cancel this download before removing it from the list.")?;
     if let Some(destination) = destination {
         staging::remove(Path::new(&destination), id).await;
     }

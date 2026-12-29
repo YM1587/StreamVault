@@ -9,6 +9,7 @@ import { AboutView, DiagnosticsView, SettingsView, UnavailablePage } from './com
 import { QualitySelect } from './components/QualitySelect';
 import { DownloadPreview, type Preview } from './components/DownloadPreview';
 import { linkKind, type LinkKind } from './services/linkKind';
+import { errorText } from './services/errorText';
 import './style.css';
 
 type Page = 'Overview'|'Downloads'|'Playlists'|'Media Library'|'Converter'|'Settings';
@@ -33,26 +34,26 @@ function App(){
  const stopBatch=useRef(false);
  const inFlight=useRef(false);
  const inDesktop='__TAURI_INTERNALS__' in window;
- const refresh=()=>mediaClient.listJobs().then(setJobs).catch(e=>setError(String(e)));
+ const refresh=()=>mediaClient.listJobs().then(setJobs).catch(e=>setError(errorText(e)));
  useEffect(()=>{
    document.documentElement.dataset.theme='dark';
    if(!inDesktop)return;
    refresh();
-   mediaClient.engineStatus().then(setHealth).catch(e=>setError(String(e)));
+   mediaClient.engineStatus().then(setHealth).catch(e=>setError(errorText(e)));
    mediaClient.getSettings().then(async settings=>{
      if(settings.quality==='audio'){
        setDownloadType('audio');localStorage.setItem('streamvault.downloadType','audio');
        setPreferences(await mediaClient.updateQuality('best'));
      }else setPreferences(settings);
-   }).catch(e=>setError(String(e)));
+   }).catch(e=>setError(errorText(e)));
    let mounted=true;let unsubscribe:(()=>void)|undefined;
-   mediaClient.subscribe(refresh,event=>setProgress(p=>({...p,[event.id]:event}))).then(stop=>{if(mounted)unsubscribe=stop;else stop()}).catch(e=>setError(String(e)));
+   mediaClient.subscribe(refresh,event=>setProgress(p=>({...p,[event.id]:event}))).then(stop=>{if(mounted)unsubscribe=stop;else stop()}).catch(e=>setError(errorText(e)));
    return()=>{mounted=false;unsubscribe?.()};
  },[]);
  useEffect(()=>{const onKey=(event:KeyboardEvent)=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='b'){event.preventDefault();setCollapsed(value=>!value)}};window.addEventListener('keydown',onKey);return()=>window.removeEventListener('keydown',onKey)},[]);
  const changeQuality=async(quality:string)=>{
    setSaving(true);setError('');
-   try{setPreferences(await mediaClient.updateQuality(quality))}catch(e){setError(String(e))}finally{setSaving(false)}
+   try{setPreferences(await mediaClient.updateQuality(quality))}catch(e){setError(errorText(e))}finally{setSaving(false)}
  };
  const chooseDownloadType=(type:'video'|'audio')=>{setDownloadType(type);localStorage.setItem('streamvault.downloadType',type)};
  const quality=downloadType==='audio'?'audio':preferences?.quality==='audio'?'best':preferences?.quality||'best';
@@ -74,7 +75,7 @@ function App(){
        const media=await mediaClient.analyze(source);
        if(request===readRequest.current)setPreview({kind,media,source});
      }
-   }catch(e){if(request===readRequest.current)setError(String(e))}
+   }catch(e){if(request===readRequest.current)setError(errorText(e))}
    finally{if(request===readRequest.current)setReading(false)}
  };
  const openOnEnter=(event:React.KeyboardEvent)=>{
@@ -104,7 +105,7 @@ function App(){
      }
      setPreview(null);setUrl('');
      await refresh();
-   }catch(e){setError(String(e))}finally{setBusy(false);inFlight.current=false}
+   }catch(e){setError(errorText(e))}finally{setBusy(false);inFlight.current=false}
  };
  const pasteLink=async()=>{
    setError('');
@@ -112,14 +113,14 @@ function App(){
      const text=(inDesktop?await readText():await navigator.clipboard.readText()).trim();
      if(!text){setError('Clipboard has no text link.');return}
      changeUrl(text);
-   }catch(e){setError(`Could not read clipboard: ${String(e)}. Paste into the field with Ctrl+V instead.`)}
+   }catch{setError('StreamVault could not read the clipboard. Click the link field and paste with the keyboard instead.')}
  };
- const pickDestination=async()=>{try{const chosen=await mediaClient.pickDestination();if(chosen)setPreferences(p=>p?{...p,destination:chosen}:null)}catch(e){setError(String(e))}};
- const removeRecord=async(id:string)=>{if(!window.confirm('Remove this item from the list? The downloaded file will stay on your computer.'))return;try{await mediaClient.removeHistory(id);await refresh()}catch(e){setError(String(e))}};
- const retry=async(id:string)=>{try{await mediaClient.retry(id);await refresh()}catch(e){setError(String(e))}};
- const cancel=async(id:string)=>{try{await mediaClient.cancel(id);await refresh()}catch(e){setError(String(e))}};
- const runHealth=async()=>{try{setHealth(await mediaClient.engineStatus())}catch(e){setError(String(e))}};
- const fileAction=async(command:'open_file'|'reveal_file',id:string)=>{try{await (command==='open_file'?mediaClient.open(id):mediaClient.reveal(id))}catch(e){setError(String(e))}};
+ const pickDestination=async()=>{try{const chosen=await mediaClient.pickDestination();if(chosen)setPreferences(p=>p?{...p,destination:chosen}:null)}catch(e){setError(errorText(e))}};
+ const removeRecord=async(id:string)=>{if(!window.confirm('Remove this item from the list? The downloaded file will stay on your computer.'))return;try{await mediaClient.removeHistory(id);await refresh()}catch(e){setError(errorText(e))}};
+ const retry=async(id:string)=>{try{await mediaClient.retry(id);await refresh()}catch(e){setError(errorText(e))}};
+ const cancel=async(id:string)=>{try{await mediaClient.cancel(id);await refresh()}catch(e){setError(errorText(e))}};
+ const runHealth=async()=>{try{setHealth(await mediaClient.engineStatus())}catch(e){setError(errorText(e))}};
+ const fileAction=async(command:'open_file'|'reveal_file',id:string)=>{try{await (command==='open_file'?mediaClient.open(id):mediaClient.reveal(id))}catch(e){setError(errorText(e))}};
  const active=jobs.filter(j=>['queued','downloading','processing','verifying'].includes(j.state)).length;
  const actions={onRemove:removeRecord,onRetry:retry,onOpen:(id:string)=>fileAction('open_file',id),onReveal:(id:string)=>fileAction('reveal_file',id),onCancel:cancel,progress};
  const art=(i:number)=>{const colors=[['#0f6258','#d7aa46'],['#193353','#ec9a6b'],['#192b32','#e6dfb7'],['#824335','#e8c597'],['#1a5f57','#97d8b8'],['#232845','#d7a833']];const [a,b]=colors[i%colors.length];const patterns=[`repeating-radial-gradient(circle at 50% 50%, ${a} 0 4px, ${b} 5px 8px, ${a} 9px 12px)`,`repeating-linear-gradient(0deg, ${a} 0 9px, ${b} 9px 18px)`,`conic-gradient(${a} 25%, ${b} 0 50%, ${a} 0 75%, ${b} 0) 0 0 / 28px 28px`,`radial-gradient(circle at 55% 43%, ${b} 0 25%, transparent 26%), linear-gradient(135deg, ${a}, #101b22)`,`linear-gradient(145deg, transparent 0 50%, ${b} 51% 72%, transparent 73%), linear-gradient(35deg, ${a}, #14212e)`,`repeating-linear-gradient(120deg, ${a} 0 12px, ${b} 12px 18px, #161f31 18px 30px)`];return patterns[i%patterns.length]}; return <div className="app">
