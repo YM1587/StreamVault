@@ -317,3 +317,16 @@ and merged downloads completed; a redirect and a segment list pointing to a seco
 local address were refused, and that server received no requests. Without the gateway
 the same redirect was followed. HTTPS worked against one public page. Not exercised:
 real video sites, a real system proxy, the desktop window, Windows and macOS.
+
+### 2026-12-29 — One running copy
+
+Opening StreamVault while it is running now shows the existing window. Previously the
+second copy treated the first copy's active downloads as left over from a crash and
+marked them interrupted. The check runs before setup reads the database. Development
+and installed builds share an identifier, so they also count as the same app.
+
+Validation on Linux: two real copies ran on a hidden display with a temporary profile.
+With the old build the active download became interrupted; with the new one the second
+copy exited, the download was unchanged, and the app opened again after the first copy
+closed. Not exercised: bringing the window to the front, restarting after an update,
+Windows and macOS. If Linux has no D-Bus session, the check is skipped.
