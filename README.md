@@ -19,7 +19,7 @@ Linux ARM, Windows ARM, Android, and iOS are not part of this pipeline.
 
 ```mermaid
 flowchart TD
-    A[Push or pull request] --> B[CI: frontend, database, Rust checks]
+    A[Pull request or push to main] --> B[CI: frontend, database, Rust checks]
     C[Run Package candidates manually] --> P[Repeat CI gates for packaging]
     D[Push version tag] --> E[Check matching version numbers]
     E --> P
@@ -36,7 +36,7 @@ flowchart TD
 
 ## The three workflows
 
-1. **[CI](.github/workflows/ci.yml)** runs on pushes and pull requests. It runs Python migration/packaging tests, TypeScript checks, frontend tests/build, then Rust formatting, compilation, Clippy with warnings rejected, and Rust tests on all four OS runners. Lockfiles keep dependency resolution consistent. Rust caches speed up subsequent runs.
+1. **[CI](.github/workflows/ci.yml)** runs on pull requests and on pushes to `main`. It runs Python migration/packaging tests, TypeScript checks, frontend tests/build, then Rust formatting, compilation, Clippy with warnings rejected, and Rust tests on all four OS runners. Lockfiles keep dependency resolution consistent. Rust caches speed up subsequent runs.
 2. **[Package candidates](.github/workflows/package.yml)** runs manually, or is called by the release workflow. It waits for the same CI gates, prepares verified media tools, tests them, and runs `tauri build` on each native runner. It uploads four separately named artifacts retained for 14 days. A failed target does not cancel the other targets, but the overall packaging run must succeed before a release draft is created.
 3. **[Draft release](.github/workflows/release.yml)** runs when a `v*.*.*` tag is pushed. It checks that the tag matches the versions in `Cargo.toml`, `package.json`, `package-lock.json`, and the Tauri configuration, then calls the packaging workflow. After all targets pass, it attaches the installers to a **draft release**. It never automatically publishes a public release or overwrites assets on an already published release.
 

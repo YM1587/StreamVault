@@ -1,6 +1,9 @@
 name: CI
 on:
+  # A branch is checked through its pull request; running on its pushes too would
+  # repeat every job. Release tags are checked by the release workflow.
   push:
+    branches: [main]
   pull_request:
   workflow_call:
 permissions:
