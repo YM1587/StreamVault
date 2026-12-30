@@ -1181,10 +1181,13 @@ async fn run_download<R: Runtime>(
                     .height
                     .is_none_or(|height| stream["height"].as_u64() == Some(u64::from(height)))
         });
-        if selected.height.is_some() {
+        if selected.video_codec.as_deref() == Some("none") {
+            has_audio
+        } else if selected.height.is_some() {
             has_video
         } else {
-            has_audio
+            // The website did not describe this file, so either kind is what it offered.
+            has_video || has_audio
         }
     });
     if !verified {
