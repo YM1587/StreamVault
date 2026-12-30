@@ -34,7 +34,12 @@ function App(){
  const stopBatch=useRef(false);
  const inFlight=useRef(false);
  const inDesktop='__TAURI_INTERNALS__' in window;
- const refresh=()=>mediaClient.listJobs().then(setJobs).catch(e=>setError(errorText(e)));
+ // Answers can arrive out of order; an older list must not replace a newer one.
+ const listRequest=useRef(0);const shownList=useRef(0);
+ const refresh=()=>{
+   const request=++listRequest.current;
+   return mediaClient.listJobs().then(list=>{if(request>shownList.current){shownList.current=request;setJobs(list)}}).catch(e=>setError(errorText(e)));
+ };
  useEffect(()=>{
    document.documentElement.dataset.theme='dark';
    if(!inDesktop)return;
