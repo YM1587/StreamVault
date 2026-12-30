@@ -45,6 +45,13 @@ const ANALYSIS_TEMPLATE: &str = concat!(
 // The same rule as supported_protocol, for yt-dlp's own choice of audio.
 const PROTOCOLS: &str = "[protocol~='^(http|m3u8|ism|f4m|mhtml)']";
 
+/// Finished files that are kept. FFprobe still checks what each one contains.
+const MEDIA_EXTENSIONS: &[&str] = &[
+    "3g2", "3gp", "aac", "aiff", "asf", "avi", "f4v", "flac", "flv", "m4a", "m4b", "m4v", "mka",
+    "mkv", "mov", "mp3", "mp4", "mpeg", "mpg", "oga", "ogg", "ogv", "opus", "ts", "wav", "weba",
+    "webm", "wma", "wmv",
+];
+
 struct AppState {
     db: sqlx::SqlitePool,
     data_dir: PathBuf,
@@ -1103,7 +1110,7 @@ async fn run_download<R: Runtime>(
             .and_then(|value| value.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if ["mp4", "mkv", "webm", "m4a", "mp3", "opus", "wav"].contains(&extension.as_str()) {
+        if MEDIA_EXTENSIONS.contains(&extension.as_str()) {
             media_files.push(path);
         }
     }
@@ -1174,10 +1181,13 @@ async fn run_download<R: Runtime>(
                     .height
                     .is_none_or(|height| stream["height"].as_u64() == Some(u64::from(height)))
         });
-        if selected.height.is_some() {
+        if selected.video_codec.as_deref() == Some("none") {
+            has_audio
+        } else if selected.height.is_some() {
             has_video
         } else {
-            has_audio
+            // The website did not describe this file, so either kind is what it offered.
+            has_video || has_audio
         }
     });
     if !verified {
@@ -1202,18 +1212,6 @@ async fn run_download<R: Runtime>(
         .and_then(|value| value.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    if !["mp4", "mkv", "webm", "m4a", "mp3", "opus", "wav"].contains(&extension.as_str()) {
-        set_state(
-            id,
-            JobState::Failed,
-            &app,
-            &state,
-            None,
-            Some("The website provided a file type that StreamVault does not support.".into()),
-        )
-        .await;
-        return;
-    }
     let title = match sqlx::query_scalar::<_, String>("SELECT title FROM jobs WHERE id=?")
         .bind(id.to_string())
         .fetch_one(&state.db)

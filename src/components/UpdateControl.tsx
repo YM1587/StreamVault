@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { check, type Update } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
 
-export function UpdateControl() {
+export function UpdateControl({ active }: { active: number }) {
   const [update, setUpdate] = useState<Update | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -48,5 +48,5 @@ export function UpdateControl() {
     }
   }
 
-  return <div><button className="button" onClick={checkForUpdates} disabled={!desktop || supported !== true || busy}>Check for updates</button>{update && <button className="button primary" onClick={installUpdate} disabled={busy}>Install version {update.version}</button>}{desktop && supported === false && <p>In-app updates on Linux require the AppImage. DEB installations use the installers on GitHub Releases.</p>}{message && <p role="status">{message}</p>}</div>;
+  return <div><button className="button" onClick={checkForUpdates} disabled={!desktop || supported !== true || busy}>Check for updates</button>{update && <button className="button primary" onClick={installUpdate} disabled={busy || active > 0}>Install version {update.version}</button>}{update && !busy && active > 0 && <p>Installing restarts StreamVault. Wait for your downloads to finish, or cancel them first.</p>}{desktop && supported === false && <p>In-app updates on Linux require the AppImage. DEB installations use the installers on GitHub Releases.</p>}{message && <p role="status">{message}</p>}</div>;
 }

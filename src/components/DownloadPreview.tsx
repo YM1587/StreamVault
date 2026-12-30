@@ -55,7 +55,7 @@ function VideoPreview({ media, quality, disabled, onDownload, onCancel }: Props 
   return <><div className="preview-main"><JobCover title={media.title} large/><div className="preview-text">
     <h2 title={media.title}>{media.title}</h2>
     <p>{[media.channel, media.source, formatDuration(media.duration_seconds)].filter(Boolean).join(' · ')}</p>
-    {problem ? <p className="preview-problem" role="alert">{problem}. Choose another option above.</p>
+    {problem ? <p className="preview-problem" role="alert">{problem} Choose another option above.</p>
       : <p>{shown?.selection ? selectionSummary(shown.selection) : expired ? 'Size will be checked again' : 'Checking size…'}{shown?.selection && !shown.selection.has_audio ? ' · No sound available' : ''}</p>}
   </div></div>
   <div className="preview-actions"><button onClick={onCancel} disabled={disabled}>Cancel</button><button ref={button} className="primary" onClick={onDownload} disabled={disabled || !!problem}>Download</button></div></>;

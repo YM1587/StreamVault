@@ -34,7 +34,12 @@ function App(){
  const stopBatch=useRef(false);
  const inFlight=useRef(false);
  const inDesktop='__TAURI_INTERNALS__' in window;
- const refresh=()=>mediaClient.listJobs().then(setJobs).catch(e=>setError(errorText(e)));
+ // Answers can arrive out of order; an older list must not replace a newer one.
+ const listRequest=useRef(0);const shownList=useRef(0);
+ const refresh=()=>{
+   const request=++listRequest.current;
+   return mediaClient.listJobs().then(list=>{if(request>shownList.current){shownList.current=request;setJobs(list)}}).catch(e=>setError(errorText(e)));
+ };
  useEffect(()=>{
    document.documentElement.dataset.theme='dark';
    if(!inDesktop)return;
@@ -116,9 +121,11 @@ function App(){
    }catch{setError('StreamVault could not read the clipboard. Click the link field and paste with the keyboard instead.')}
  };
  const pickDestination=async()=>{try{const chosen=await mediaClient.pickDestination();if(chosen)setPreferences(p=>p?{...p,destination:chosen}:null)}catch(e){setError(errorText(e))}};
- const removeRecord=async(id:string)=>{if(!window.confirm('Remove this item from the list? The downloaded file will stay on your computer.'))return;try{await mediaClient.removeHistory(id);await refresh()}catch(e){setError(errorText(e))}};
- const retry=async(id:string)=>{try{await mediaClient.retry(id);await refresh()}catch(e){setError(errorText(e))}};
- const cancel=async(id:string)=>{try{await mediaClient.cancel(id);await refresh()}catch(e){setError(errorText(e))}};
+ // Tauri replaces window.confirm with a version that answers later, so it must be awaited.
+ const removeRecord=async(id:string)=>{try{if(!await window.confirm('Remove this item from the list? The downloaded file will stay on your computer.'))return;await mediaClient.removeHistory(id)}catch(e){setError(errorText(e))}await refresh()};
+ // Refresh after a refusal too: it usually means the row on screen is out of date.
+ const retry=async(id:string)=>{setProgress(({[id]:_previous,...rest})=>rest);try{await mediaClient.retry(id)}catch(e){setError(errorText(e))}await refresh()};
+ const cancel=async(id:string)=>{try{await mediaClient.cancel(id)}catch(e){setError(errorText(e))}await refresh()};
  const runHealth=async()=>{try{setHealth(await mediaClient.engineStatus())}catch(e){setError(errorText(e))}};
  const fileAction=async(command:'open_file'|'reveal_file',id:string)=>{try{await (command==='open_file'?mediaClient.open(id):mediaClient.reveal(id))}catch(e){setError(errorText(e))}};
  const active=jobs.filter(j=>['queued','downloading','processing','verifying'].includes(j.state)).length;
@@ -159,7 +166,7 @@ function App(){
      {page==='Settings'&&<><div className="work-tabs settings-tabs" role="tablist" aria-label="Settings sections">{(['Downloads','Diagnostics','About'] as const).map(section=><button key={section} role="tab" aria-selected={settingsTab===section} className={settingsTab===section?'selected':''} onClick={()=>setSettingsTab(section)}>{section}</button>)}</div>
        {settingsTab==='Downloads'&&<SettingsView preferences={preferences} onQuality={changeQuality} onPickDestination={pickDestination} desktop={inDesktop} busy={busy||saving}/>}
        {settingsTab==='Diagnostics'&&<DiagnosticsView health={health} error={error} onRun={runHealth} desktop={inDesktop}/>}
-       {settingsTab==='About'&&<AboutView version={health.version} onDiagnostics={()=>setSettingsTab('Diagnostics')}/>}
+       {settingsTab==='About'&&<AboutView version={health.version} active={active} onDiagnostics={()=>setSettingsTab('Diagnostics')}/>}
      </>}
 
    </section></div>

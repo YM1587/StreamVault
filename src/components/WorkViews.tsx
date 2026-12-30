@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ChevronDown, FolderOpen, Grid2X2, List, MoreHorizontal, Play, Plus, Search, X } from 'lucide-react';
 import type { Job, TransferProgress } from '../services/mediaClient';
 import { activeStates, collectionGroups, mediaDetails, transferSummary } from '../services/mediaDisplay';
@@ -31,8 +31,15 @@ export function Transfer({ job, progress }: { job: Job; progress?: TransferProgr
   </div>;
 }
 function ActionMenu({ job, actions }: { job: Job; actions: JobActions }) {
-  const [open,setOpen]=useState(false);
-  return <div className="action-wrap"><button className="small-icon" onClick={()=>setOpen(!open)} aria-label={`Actions for ${job.title}`} aria-expanded={open}><MoreHorizontal size={16}/></button>{open&&<div className="action-menu" role="menu">
+  const [open,setOpen]=useState(false);const wrap=useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    if(!open)return;
+    const onPointer=(event:PointerEvent)=>{if(!wrap.current?.contains(event.target as Node))setOpen(false)};
+    const onKey=(event:KeyboardEvent)=>{if(event.key==='Escape')setOpen(false)};
+    document.addEventListener('pointerdown',onPointer);document.addEventListener('keydown',onKey);
+    return()=>{document.removeEventListener('pointerdown',onPointer);document.removeEventListener('keydown',onKey)};
+  },[open]);
+  return <div className="action-wrap" ref={wrap}><button className="small-icon" onClick={()=>setOpen(!open)} aria-label={`Actions for ${job.title}`} aria-expanded={open}><MoreHorizontal size={16}/></button>{open&&<div className="action-menu" role="menu">
     {['queued','downloading','processing'].includes(job.state)&&<button role="menuitem" onClick={()=>{actions.onCancel(job.id);setOpen(false)}}>Cancel download</button>}
     {['failed','canceled','interrupted'].includes(job.state)&&<button role="menuitem" onClick={()=>{actions.onRetry(job.id);setOpen(false)}}>Retry</button>}
     {job.state==='completed'&&<><button role="menuitem" onClick={()=>{actions.onOpen(job.id);setOpen(false)}}>Open file</button><button role="menuitem" onClick={()=>{actions.onReveal(job.id);setOpen(false)}}>Show in folder</button></>}
@@ -61,6 +68,7 @@ export function WorkViews({ page, jobs, actions, onNew }: { page: WorkPage; jobs
   const matching=grouped?(group?.jobs||[]):base.filter(job=>{
     if(tab==='All')return true;
     if(library)return job.details?.media_type===tab.toLowerCase();
+    if(tab==='Failed')return job.state==='failed'||job.state==='interrupted';
     return tab==='Active'?activeStates.has(job.state):job.state===tab.toLowerCase();
   });
   return <div className="work-page">

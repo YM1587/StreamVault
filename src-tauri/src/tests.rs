@@ -82,10 +82,14 @@ mod lifecycle {
         }
 
         fn start(&self) -> tokio::task::JoinHandle<()> {
+            self.start_with(format())
+        }
+
+        fn start_with(&self, format: MediaFormat) -> tokio::task::JoinHandle<()> {
             tokio::spawn(run_download(
                 self.id,
                 "https://example.com/v.mp4".into(),
-                format(),
+                format,
                 self.saved(),
                 self.app.handle().clone(),
                 self.state.clone(),
@@ -240,5 +244,41 @@ mod lifecycle {
         assert!(remove_record(test.id, test.app.handle(), &test.state)
             .await
             .is_err());
+    }
+
+    async fn saved_path(test: &Harness) -> PathBuf {
+        let path: Option<String> = sqlx::query_scalar("SELECT path FROM jobs")
+            .fetch_one(&test.state.db)
+            .await
+            .unwrap();
+        path.expect("the download was not saved").into()
+    }
+
+    #[tokio::test]
+    async fn every_media_type_a_website_offers_is_kept() {
+        for extension in ["avi", "mov", "ogv", "MP4"] {
+            let test = Harness::new(&format!(r#"echo data > "$dir/media.{extension}""#)).await;
+            test.start().await.unwrap();
+            assert_eq!(test.job_state().await, "completed", "{extension}");
+            assert!(saved_path(&test).await.is_file());
+        }
+        let page = Harness::new(r#"echo page > "$dir/media.html""#).await;
+        page.start().await.unwrap();
+        assert_eq!(page.job_state().await, "failed");
+    }
+    #[tokio::test]
+    async fn a_silent_video_of_unknown_size_is_kept() {
+        const PICTURE: &str =
+            r#"echo '{"streams":[{"codec_type":"video","width":640,"height":360}]}'"#;
+        for (codec, expected) in [(None, "completed"), (Some("none"), "failed")] {
+            let test = Harness::new(r#"echo data > "$dir/media.mp4""#).await;
+            script(test.folder.path(), "ffprobe", PICTURE);
+            let mut unknown = format();
+            unknown.width = None;
+            unknown.height = None;
+            unknown.video_codec = codec.map(str::to_owned);
+            test.start_with(unknown).await.unwrap();
+            assert_eq!(test.job_state().await, expected);
+        }
     }
 }
