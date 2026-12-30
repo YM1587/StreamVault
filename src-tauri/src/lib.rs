@@ -1372,6 +1372,15 @@ async fn sweep_staging(db: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
+/// Opening StreamVault again brings back the window that is already open.
+fn show_window<R: Runtime>(app: &tauri::AppHandle<R>) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
 /// Closing the window ends the app, so ask first while downloads are running.
 fn confirm_close(window: &tauri::Window, api: &tauri::CloseRequestApi) {
     let state = window.state::<Arc<AppState>>().inner().clone();
@@ -1404,6 +1413,8 @@ fn confirm_close(window: &tauri::Window, api: &tauri::CloseRequestApi) {
 pub fn run() {
     tracing_subscriber::fmt::init();
     tauri::Builder::default()
+    // First, so a second copy exits before setup can touch downloads that are running.
+    .plugin(tauri_plugin_single_instance::init(|app, _arguments, _folder| show_window(app)))
     .plugin(tauri_plugin_dialog::init())
     .plugin(tauri_plugin_opener::init())
     .plugin(tauri_plugin_updater::Builder::new().build())
