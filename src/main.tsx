@@ -119,7 +119,7 @@ function App(){
  // Tauri replaces window.confirm with a version that answers later, so it must be awaited.
  const removeRecord=async(id:string)=>{try{if(!await window.confirm('Remove this item from the list? The downloaded file will stay on your computer.'))return;await mediaClient.removeHistory(id)}catch(e){setError(errorText(e))}await refresh()};
  // Refresh after a refusal too: it usually means the row on screen is out of date.
- const retry=async(id:string)=>{try{await mediaClient.retry(id)}catch(e){setError(errorText(e))}await refresh()};
+ const retry=async(id:string)=>{setProgress(({[id]:_previous,...rest})=>rest);try{await mediaClient.retry(id)}catch(e){setError(errorText(e))}await refresh()};
  const cancel=async(id:string)=>{try{await mediaClient.cancel(id)}catch(e){setError(errorText(e))}await refresh()};
  const runHealth=async()=>{try{setHealth(await mediaClient.engineStatus())}catch(e){setError(errorText(e))}};
  const fileAction=async(command:'open_file'|'reveal_file',id:string)=>{try{await (command==='open_file'?mediaClient.open(id):mediaClient.reveal(id))}catch(e){setError(errorText(e))}};
