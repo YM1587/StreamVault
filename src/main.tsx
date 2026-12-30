@@ -166,7 +166,7 @@ function App(){
      {page==='Settings'&&<><div className="work-tabs settings-tabs" role="tablist" aria-label="Settings sections">{(['Downloads','Diagnostics','About'] as const).map(section=><button key={section} role="tab" aria-selected={settingsTab===section} className={settingsTab===section?'selected':''} onClick={()=>setSettingsTab(section)}>{section}</button>)}</div>
        {settingsTab==='Downloads'&&<SettingsView preferences={preferences} onQuality={changeQuality} onPickDestination={pickDestination} desktop={inDesktop} busy={busy||saving}/>}
        {settingsTab==='Diagnostics'&&<DiagnosticsView health={health} error={error} onRun={runHealth} desktop={inDesktop}/>}
-       {settingsTab==='About'&&<AboutView version={health.version} onDiagnostics={()=>setSettingsTab('Diagnostics')}/>}
+       {settingsTab==='About'&&<AboutView version={health.version} active={active} onDiagnostics={()=>setSettingsTab('Diagnostics')}/>}
      </>}
 
    </section></div>
