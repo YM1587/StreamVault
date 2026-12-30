@@ -330,3 +330,19 @@ With the old build the active download became interrupted; with the new one the 
 copy exited, the download was unchanged, and the app opened again after the first copy
 closed. Not exercised: bringing the window to the front, restarting after an update,
 Windows and macOS. If Linux has no D-Bus session, the check is skipped.
+
+### 2026-12-30 — Bug fixes from a review of the merged code
+
+- Finished downloads in formats such as AVI and MOV, and silent videos without listed
+  dimensions, were deleted after downloading. They are now kept.
+- "Remove from list" removed items without asking: Tauri's `window.confirm` answers
+  asynchronously and the window had no permission to show it.
+- The list refreshes after a refused action, ignores answers that arrive out of order,
+  and drops the previous attempt's progress on retry.
+- Updates cannot be installed while downloads are running, because installing restarts
+  the app. Interrupted downloads appear under Failed. The actions menu closes on an
+  outside click or Escape.
+
+Validation on Linux: Rust tests cover the two download fixes. Each interface problem was
+reproduced and then checked in headless Chrome against a fake backend. The real confirmation
+dialog and a real update have not been exercised.
