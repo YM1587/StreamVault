@@ -116,7 +116,8 @@ function App(){
    }catch{setError('StreamVault could not read the clipboard. Click the link field and paste with the keyboard instead.')}
  };
  const pickDestination=async()=>{try{const chosen=await mediaClient.pickDestination();if(chosen)setPreferences(p=>p?{...p,destination:chosen}:null)}catch(e){setError(errorText(e))}};
- const removeRecord=async(id:string)=>{if(!window.confirm('Remove this item from the list? The downloaded file will stay on your computer.'))return;try{await mediaClient.removeHistory(id);await refresh()}catch(e){setError(errorText(e))}};
+ // Tauri replaces window.confirm with a version that answers later, so it must be awaited.
+ const removeRecord=async(id:string)=>{try{if(!await window.confirm('Remove this item from the list? The downloaded file will stay on your computer.'))return;await mediaClient.removeHistory(id);await refresh()}catch(e){setError(errorText(e))}};
  const retry=async(id:string)=>{try{await mediaClient.retry(id);await refresh()}catch(e){setError(errorText(e))}};
  const cancel=async(id:string)=>{try{await mediaClient.cancel(id);await refresh()}catch(e){setError(errorText(e))}};
  const runHealth=async()=>{try{setHealth(await mediaClient.engineStatus())}catch(e){setError(errorText(e))}};
