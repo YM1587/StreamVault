@@ -14,7 +14,8 @@ use std::{
 };
 use tokio::{
     io::AsyncReadExt,
-    process::{Child, ChildStderr, ChildStdout, Command},
+    process::{Child, ChildStdout, Command},
+    task::JoinHandle,
 };
 
 #[derive(Default)]
@@ -92,6 +93,21 @@ impl Supervisor {
     }
 }
 
+pub struct Errors(Option<JoinHandle<Vec<u8>>>);
+
+impl Errors {
+    /// Call after the tool has stopped.
+    pub async fn text(self) -> String {
+        let Some(reader) = self.0 else {
+            return String::new();
+        };
+        match tokio::time::timeout(Duration::from_secs(1), reader).await {
+            Ok(Ok(tail)) => String::from_utf8_lossy(&tail).into_owned(),
+            _ => String::new(),
+        }
+    }
+}
+
 /// A running tool and everything it started. Dropping it stops the whole tree.
 pub struct ProcessTree {
     id: u64,
@@ -106,8 +122,24 @@ impl ProcessTree {
         self.child.stdout.take()
     }
 
-    pub fn take_stderr(&mut self) -> Option<ChildStderr> {
-        self.child.stderr.take()
+    /// Keeps reading errors while the tool runs, so a full pipe cannot block it, but
+    /// remembers only the last few kilobytes.
+    pub fn collect_errors(&mut self) -> Errors {
+        Errors(self.child.stderr.take().map(|mut stderr| {
+            tokio::spawn(async move {
+                let mut chunk = [0_u8; 1024];
+                let mut tail = Vec::new();
+                while let Ok(count) = stderr.read(&mut chunk).await {
+                    if count == 0 {
+                        break;
+                    }
+                    tail.extend_from_slice(&chunk[..count]);
+                    let excess = tail.len().saturating_sub(4096);
+                    tail.drain(..excess);
+                }
+                tail
+            })
+        }))
     }
 
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {

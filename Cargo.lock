@@ -4313,6 +4313,7 @@ dependencies = [
 name = "streamvault-desktop"
 version = "0.2.0"
 dependencies = [
+ "hyper-util",
  "libc",
  "serde",
  "serde_json",
@@ -4329,6 +4330,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
  "windows-sys 0.61.2",
 ]

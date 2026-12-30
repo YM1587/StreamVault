@@ -1,3 +1,4 @@
+import { errorText } from './errorText';
 import { mediaClient } from './mediaClient';
 
 export type BatchItem = { title: string; url: string; playlist_name?: string; playlist_url?: string };
@@ -20,7 +21,7 @@ export async function queueLinks(items: BatchItem[], quality: string,
       } else { await client.enqueue(media.analysis_id, quality); }
       progress.queued++;
     } catch (error) {
-      progress.failures.push({ title: item.title, error: String(error) });
+      progress.failures.push({ title: item.title, error: errorText(error) });
     }
     progress.processed++;
     update({ ...progress, failures: [...progress.failures] });

@@ -1,18 +1,18 @@
 use serde::{Deserialize, Serialize};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use thiserror::Error;
-use url::Url;
+use url::{Host, Url};
 use uuid::Uuid;
 
 #[derive(Debug, Error)]
 pub enum CoreError {
-    #[error("Enter a valid HTTP or HTTPS media URL")]
+    #[error("This isn't a valid link. Copy the full address, starting with https://.")]
     InvalidUrl,
-    #[error("This URL contains credentials, which StreamVault does not accept")]
+    #[error("This link contains a username or password, which StreamVault does not accept.")]
     Credentials,
     #[error("The selected quality is no longer available")]
     FormatChanged,
-    #[error("Local and private network addresses are not supported as media sources")]
+    #[error("This link leads to a private network address, which StreamVault does not open.")]
     PrivateHost,
 }
 
@@ -27,42 +27,67 @@ pub fn validate_url(input: &str) -> Result<Url, CoreError> {
     if !url.username().is_empty() || url.password().is_some() {
         return Err(CoreError::Credentials);
     }
-    let host = url.host_str().ok_or(CoreError::InvalidUrl)?;
-    let hostname = host.trim_matches(['[', ']']).to_ascii_lowercase();
-    if hostname == "localhost"
-        || hostname.ends_with(".localhost")
-        || hostname.ends_with(".local")
-        || hostname.ends_with(".internal")
-    {
-        return Err(CoreError::PrivateHost);
+    check_host(&url)?;
+    Ok(url)
+}
+
+/// Rejects names and literal addresses that point inside the user's own network.
+/// A public name can still resolve to a private address; the desktop gateway checks that.
+pub fn check_host(url: &Url) -> Result<(), CoreError> {
+    let public = match url.host().ok_or(CoreError::InvalidUrl)? {
+        Host::Ipv4(ip) => is_public(ip.into()),
+        Host::Ipv6(ip) => is_public(ip.into()),
+        Host::Domain(name) => {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            name != "localhost"
+                && ![".localhost", ".local", ".internal"]
+                    .iter()
+                    .any(|suffix| name.ends_with(suffix))
+        }
+    };
+    if public {
+        Ok(())
+    } else {
+        Err(CoreError::PrivateHost)
     }
-    if let Ok(ip) = hostname.parse::<IpAddr>() {
-        let blocked = match ip {
-            IpAddr::V4(v) => {
-                v.is_private()
-                    || v.is_loopback()
-                    || v.is_link_local()
-                    || v.is_unspecified()
-                    || v.is_multicast()
-                    || v.is_broadcast()
-                    || v.octets()[0] == 0
-                    || v.octets()[0] == 100 && (64..=127).contains(&v.octets()[1])
+}
+
+/// 198.18.0.0/15 counts as public: some VPN clients give every site an address there.
+pub fn is_public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v) => {
+            let [first, second, ..] = v.octets();
+            !(v.is_private()
+                || v.is_loopback()
+                || v.is_link_local()
+                || v.is_multicast()
+                || first == 0
+                || first >= 240
+                || first == 100 && (64..=127).contains(&second))
+        }
+        IpAddr::V6(v) => {
+            if let Some(v4) = embedded_ipv4(v) {
+                return is_public(v4.into());
             }
-            IpAddr::V6(v) => {
-                v.is_loopback()
-                    || v.is_unspecified()
-                    || v.is_unique_local()
-                    || v.is_unicast_link_local()
-                    || v.is_multicast()
-                    || v.to_ipv4_mapped()
-                        .is_some_and(|mapped| mapped.is_private() || mapped.is_loopback())
-            }
-        };
-        if blocked {
-            return Err(CoreError::PrivateHost);
+            !(v.is_loopback()
+                || v.is_unspecified()
+                || v.is_unique_local()
+                || v.is_unicast_link_local()
+                || v.is_multicast()
+                || v.segments()[0] & 0xffc0 == 0xfec0)
         }
     }
-    Ok(url)
+}
+
+/// The IPv4 address that a mapped, NAT64 or 6to4 address leads to.
+fn embedded_ipv4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
+    let s = ip.segments();
+    let join = |high: u16, low: u16| Ipv4Addr::from(u32::from(high) << 16 | u32::from(low));
+    match s {
+        [0x64, 0xff9b, 0, 0, 0, 0, high, low] => Some(join(high, low)),
+        [0x2002, high, low, ..] => Some(join(high, low)),
+        _ => ip.to_ipv4_mapped(),
+    }
 }
 
 /// Allows only a literal loopback HTTP address for controlled development fixtures.
@@ -211,6 +236,42 @@ pub fn select_quality<'a>(formats: &'a [MediaFormat], quality: &str) -> Option<&
         .or_else(audio)
 }
 
+/// What a quality choice will actually fetch, for display before downloading.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Selection {
+    pub media_type: &'static str,
+    pub height: Option<u32>,
+    pub fps: Option<f64>,
+    pub dynamic_range: Option<String>,
+    /// Combined video and audio size. None unless every part reports one.
+    pub bytes: Option<u64>,
+    pub estimated: bool,
+    /// False only when the source is known to offer no sound.
+    pub has_audio: bool,
+}
+
+pub fn describe_selection(formats: &[MediaFormat], quality: &str) -> Option<Selection> {
+    let selected = select_quality(formats, quality)?;
+    let audio_only = selected.video_codec.as_deref() == Some("none");
+    // The downloader merges the best audio track into a silent video stream.
+    let silent = !audio_only && selected.audio_codec.as_deref() == Some("none");
+    let audio = silent.then(|| select_quality(formats, "audio")).flatten();
+    let parts = [Some(selected), audio];
+    let bytes = parts.iter().flatten().try_fold(0_u64, |total, part| {
+        total.checked_add(part.estimated_bytes?)
+    });
+    Some(Selection {
+        media_type: if audio_only { "audio" } else { "video" },
+        height: selected.height,
+        fps: selected.fps,
+        dynamic_range: selected.dynamic_range.clone(),
+        bytes,
+        // yt-dlp makes the final audio choice, so a combined size is approximate.
+        estimated: audio.is_some() || selected.size_basis.as_deref() != Some("source_reported"),
+        has_audio: !silent || audio.is_some(),
+    })
+}
+
 pub fn select_best(formats: &[MediaFormat], cap: Option<u32>) -> Option<&MediaFormat> {
     formats
         .iter()
@@ -289,6 +350,43 @@ mod tests {
         assert!(validate_url("http://[::1]/video.mp4").is_err());
         assert!(validate_url("https://media.local/video.mp4").is_err());
         assert!(validate_url("https://example.com/video.mp4").is_ok());
+    }
+    #[test]
+    fn private_addresses_are_recognised_in_every_form() {
+        for ip in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.0.1",
+            "169.254.169.254",
+            "0.0.0.0",
+            "100.64.0.1",
+            "224.0.0.1",
+            "255.255.255.255",
+            "::",
+            "::1",
+            "fe80::1",
+            "fd00::1",
+            "fec0::1",
+            "ff02::1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "64:ff9b::c0a8:1",
+            "2002:7f00:1::",
+        ] {
+            assert!(!is_public(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in [
+            "93.184.216.34",
+            "100.128.0.1",
+            "172.32.0.1",
+            "2606:4700::1111",
+            "64:ff9b::808:808",
+        ] {
+            assert!(is_public(ip.parse().unwrap()), "{ip}");
+        }
+        assert!(validate_url("http://localhost./video.mp4").is_err());
+        assert!(validate_url("http://2130706433/video.mp4").is_err());
     }
     #[test]
     fn fixture_policy_accepts_only_literal_loopback() {
@@ -376,6 +474,36 @@ mod tests {
                 .as_str(),
             "higher"
         );
+    }
+    #[test]
+    fn describes_the_whole_download_without_inventing_sizes() {
+        let format = |id: &str, height: Option<u32>, audio: &str, bytes: Option<u64>| MediaFormat {
+            id: id.into(),
+            width: None,
+            height,
+            fps: None,
+            video_codec: Some(if height.is_some() { "h264" } else { "none" }.into()),
+            audio_codec: Some(audio.into()),
+            container: None,
+            estimated_bytes: bytes,
+            size_basis: Some("source_reported".into()),
+            dynamic_range: None,
+            bitrate_kbps: None,
+        };
+        let video = format("v", Some(1080), "none", Some(900));
+        let audio = format("a", None, "opus", Some(100));
+        let both = [video.clone(), audio.clone()];
+        let merged = describe_selection(&both, "best").unwrap();
+        assert_eq!((merged.bytes, merged.estimated), (Some(1000), true));
+        assert!(merged.has_audio);
+        let sound = describe_selection(&both, "audio").unwrap();
+        assert_eq!((sound.media_type, sound.bytes), ("audio", Some(100)));
+        assert!(!sound.estimated);
+        let unknown = [video.clone(), format("a", None, "opus", None)];
+        assert_eq!(describe_selection(&unknown, "best").unwrap().bytes, None);
+        let silent = [video];
+        assert!(!describe_selection(&silent, "best").unwrap().has_audio);
+        assert!(describe_selection(&silent, "audio").is_none());
     }
     #[test]
     fn state_machine_rejects_false_completion() {

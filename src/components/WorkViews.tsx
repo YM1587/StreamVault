@@ -14,7 +14,7 @@ export function coverFor(title: string) {
   const hash = [...title].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7);
   const [a,b] = palettes[hash % palettes.length]; return `linear-gradient(135deg, ${a}, ${b})`;
 }
-function JobCover({ title, large = false }: { title: string; large?: boolean }) {
+export function JobCover({ title, large = false }: { title: string; large?: boolean }) {
   return <div className={'job-cover'+(large?' large':'')} style={{background:coverFor(title)}}><Play size={large?25:14}/></div>;
 }
 const statusLabels = { queued: 'Waiting', downloading: 'Connecting…', processing: 'Merging audio & video…', verifying: 'Checking file…', completed: 'Completed', failed: 'Failed', canceled: 'Canceled', interrupted: 'Interrupted' };
@@ -40,14 +40,14 @@ function ActionMenu({ job, actions }: { job: Job; actions: JobActions }) {
   </div>}</div>;
 }
 function Description({ job }: { job: Job }) {
-  return <><small className="file-details">{mediaDetails(job)}</small><small className="channel-name">{job.channel||'Unknown channel'}{job.playlist_name?` · ${job.playlist_name}`:''}</small></>;
+  return <><small className="file-details">{mediaDetails(job)}</small><small className="channel-name">{job.channel||'Unknown channel'}{job.playlist_name?` · ${job.playlist_name}`:''}</small>{job.state==='failed'&&job.error&&<small className="job-error">{job.error}</small>}</>;
 }
 function DownloadRow({ job, actions }: { job: Job; actions: JobActions }) {
   const [expanded,setExpanded]=useState(false);
   return <div className="download-entry"><div className="media-download-row">
     <button className="row-media" onClick={()=>setExpanded(!expanded)} aria-expanded={expanded}><JobCover title={job.title}/><span><strong title={job.title}>{job.title}</strong><Description job={job}/></span><ChevronDown className={expanded?'rotated':''} size={14}/></button>
     <Transfer job={job} progress={actions.progress[job.id]||job.transfer}/><ActionMenu job={job} actions={actions}/>
-  </div>{expanded&&<div className="row-details"><div><span className="label">Saved file</span><span className="mono">{job.path||'Not saved yet'}</span></div><div><span className="label">Added</span><span>{new Date(`${job.created_at}Z`).toLocaleString()}</span></div>{job.error&&<div><span className="label">Error</span><span>{job.error}</span></div>}</div>}</div>;
+  </div>{expanded&&<div className="row-details"><div><span className="label">Saved file</span><span className="mono">{job.path||'Not saved yet'}</span></div><div><span className="label">Added</span><span>{new Date(`${job.created_at}Z`).toLocaleString()}</span></div></div>}</div>;
 }
 function Empty({ onNew }: { onNew: () => void }) { return <div className="work-empty"><strong>No matching media</strong><button className="button" onClick={onNew}><Plus size={14}/>New Download</button></div>; }
 export function WorkViews({ page, jobs, actions, onNew }: { page: WorkPage; jobs: Job[]; actions: JobActions; onNew: () => void }) {

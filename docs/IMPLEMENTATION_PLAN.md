@@ -282,3 +282,38 @@ shutdown and cleanup using scripted tools. The packaged yt-dlp stopped completel
 when killed through the new code. The Windows job-object module passed Clippy for
 the Windows target but has not run on Windows. The close prompt has not been
 exercised in a real window.
+
+### 2026-12-29 — Playlist question and download preview
+
+At the user's request, a short preview returns to the simplified flow. It does not
+restore the authorization checkbox, format picker, or light mode removed earlier.
+
+- A video link that also carries a playlist now asks "Just this video" or "Whole
+  playlist". Previously it added the entire playlist, up to 500 items.
+- Single videos show title, channel, length, resolution and size for the current
+  quality. Unknown sizes are labeled; combined video and audio sizes are approximate.
+- Playlists show their entries with checkboxes; only selected items are added.
+- The main action takes focus, so Enter continues at each step. The cover is a
+  placeholder: remote thumbnails would need a wider content security policy.
+
+Validation: frontend and Rust tests and Clippy passed. A headless Chrome run against
+a fake backend covered the question, preview, partial selection, expired analysis,
+canceled reading, and unavailable audio. It caught one Enter press both opening and
+answering the question. Real sites and the desktop window have not been exercised.
+
+### 2026-12-29 — Private redirects and clearer errors
+
+- A public link could redirect yt-dlp to a device on the user's own network. All
+  yt-dlp traffic now passes through a local gateway that checks every connection.
+  See `docs/SECURITY.md` for its rules and limits.
+- Failures now say what happened and what to do, for example sign-in required, full
+  disk, unsupported link, or blocked website. Failed downloads show the reason in the
+  list without expanding the row.
+- Database and internal errors are logged instead of shown.
+
+Validation on Linux: Rust and frontend tests and Clippy passed. The packaged yt-dlp ran
+through the app's download code against a local server: direct, redirected, segmented
+and merged downloads completed; a redirect and a segment list pointing to a second
+local address were refused, and that server received no requests. Without the gateway
+the same redirect was followed. HTTPS worked against one public page. Not exercised:
+real video sites, a real system proxy, the desktop window, Windows and macOS.
