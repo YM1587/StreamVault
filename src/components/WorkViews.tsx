@@ -68,6 +68,7 @@ export function WorkViews({ page, jobs, actions, onNew }: { page: WorkPage; jobs
   const matching=grouped?(group?.jobs||[]):base.filter(job=>{
     if(tab==='All')return true;
     if(library)return job.details?.media_type===tab.toLowerCase();
+    if(tab==='Failed')return job.state==='failed'||job.state==='interrupted';
     return tab==='Active'?activeStates.has(job.state):job.state===tab.toLowerCase();
   });
   return <div className="work-page">
