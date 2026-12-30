@@ -241,4 +241,25 @@ mod lifecycle {
             .await
             .is_err());
     }
+
+    async fn saved_path(test: &Harness) -> PathBuf {
+        let path: Option<String> = sqlx::query_scalar("SELECT path FROM jobs")
+            .fetch_one(&test.state.db)
+            .await
+            .unwrap();
+        path.expect("the download was not saved").into()
+    }
+
+    #[tokio::test]
+    async fn every_media_type_a_website_offers_is_kept() {
+        for extension in ["avi", "mov", "ogv", "MP4"] {
+            let test = Harness::new(&format!(r#"echo data > "$dir/media.{extension}""#)).await;
+            test.start().await.unwrap();
+            assert_eq!(test.job_state().await, "completed", "{extension}");
+            assert!(saved_path(&test).await.is_file());
+        }
+        let page = Harness::new(r#"echo page > "$dir/media.html""#).await;
+        page.start().await.unwrap();
+        assert_eq!(page.job_state().await, "failed");
+    }
 }
