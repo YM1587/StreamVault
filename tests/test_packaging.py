@@ -74,14 +74,15 @@ class PackagingTests(unittest.TestCase):
                 self.assertTrue(tool['url'].startswith('https://'))
 
     def test_update_manifest_requires_signed_assets_for_every_platform(self):
+        tag = 'v' + json.loads((ROOT/'package.json').read_text())['version']
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             for target, extension in manifest.TARGETS.values():
                 asset = directory / f'{target}-StreamVault{extension}'
                 asset.write_bytes(b'update')
                 Path(str(asset) + '.sig').write_text('signed-value')
-            result = manifest.make_manifest('v0.2.0', directory)
+            result = manifest.make_manifest(tag, directory)
             self.assertEqual(set(result['platforms']), set(manifest.TARGETS))
             Path(str(asset) + '.sig').unlink()
             with self.assertRaises(ValueError):
-                manifest.make_manifest('v0.2.0', directory)
+                manifest.make_manifest(tag, directory)
